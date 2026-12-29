@@ -26,9 +26,8 @@ lean on.
 
 **Write every new cell as a `SidecarCell`.** Not "for a large analog
 cell" — for all of them. The classic pycell (module-level hooks and
-`data`) still works and is still the escape hatch, but it is no longer
-the thing to reach for first, and choosing it is a decision that needs
-a reason.
+`data`) is refused. Only a finished design that shall not be changed is
+built with one, with `--classic`.
 
 The reason is not style, it is what the router can see. A flat cell is
 routed by the connectivity router, which draws a shape from a net's
@@ -151,8 +150,9 @@ how the pieces are joined, and an assembled cell may declare
 `<CELL>_HIER` scaffold, no generated netlist between two passes and
 no role to pass in. Detection is by content: a `<CELL>.py` defining a
 `SidecarCell` subclass is the sidecar; a module with module-level
-hooks and `data` is a classic pycell, unchanged — the escape hatch
-for a cell the recipe cannot say.
+hooks and `data` is a classic pycell, and is refused unless
+`--classic` is given. A cell the recipe cannot say overrides the
+methods of the class.
 
 The split itself is `core/hierarchy.py`: membership from the
 design's own regexes over `ckt.instances`, and a net is a port iff it
@@ -165,10 +165,9 @@ Subcell hooks are methods — `beforePlace(self, entry)` /
 `beforeRoute(self, entry)`, run between afterPlace and beforeRoute.
 There is no class-level `route` hook: `LayoutCell.route()` is a real
 method a hook would shadow; claim the subcell by returning True from
-`beforeRoute`. A separate `<SUBCELLNAME>.py` beside the design still
-works (plain functions `(layout, entry)`, legacy `route` included)
-when a subcell's routing outgrows the sidecar file, but the class
-hooks win when both exist, and stubs are no longer generated. A
+`beforeRoute`. A list that takes some lines to make, `paths` mostly,
+can be a property of the subcell's class. A separate
+`<SUBCELLNAME>.py` of plain functions needs `--classic`. A
 `DiffPair`/`Mirror` declines the built-in series router through its
 `routeInternal()` — implementing that method on the class is where a
 real diffpair/mirror router will land.
@@ -603,7 +602,8 @@ Conventions:
 ## Placement API, in the order you use it
 
 ```python
-def afterPlace(layout):
+def afterPlace(self, layout):
+    super().afterPlace(layout)
     grp = layout.makeCellGroup("pmos")
     a = grp.addStackByGroup("xbl", name="p_in")          # whole group
     b = grp.addStack("p_in_b", instances, preserveOrder=True)  # explicit slice
@@ -719,7 +719,8 @@ from the pin layer.
 **Power and ports**, the pattern from a finished cell:
 
 ```python
-def beforeRoute(layout):
+def beforeRoute(self, layout):
+    super().beforeRoute(layout)
     layout.addRouteRing("M1", "VDD_1V8", "t", widthmult=3, spacemult=2)
     layout.addRouteRing("M1", "VSS", "b", widthmult=3, spacemult=2)
     layout.addPowerConnection("VDD_1V8", "", "top")
@@ -728,7 +729,8 @@ def beforeRoute(layout):
     scope.addOrthogonalConnectivityRoute("M2", "M3", "^IBP$", "track-2,onTopLeft", 1)
     layout.addOrthogonalConnectivityRoute("M4", "M3", "^VO$", "onTopLeft,track4", 1, "", "")
 
-def afterPorts(layout):
+def afterPorts(self, layout):
+    super().afterPorts(layout)
     layout.addPortOnEdge("M2", "VO", "top", "||", "")
     layout.addPortOnEdge("M3", "IBP", "left", "|-", "track0")
 ```

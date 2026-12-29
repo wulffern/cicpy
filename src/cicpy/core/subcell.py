@@ -522,13 +522,14 @@ def _run_stack_pycell(layout, entry, log, cell=None):
         if handled:
             log.info(f"{name}: routed by its own pycell")
         return handled
-    from cicpy.sidecar import import_beside
+    from cicpy.sidecar import import_beside, check_classic
     dirname = getattr(layout, "dirname", "") or ""
     #- reload: the per-stack file is the one pycell edited between
     #- runs of the same process
     mod = import_beside(dirname, name, reload=True)
     if mod is None:
         return False
+    check_classic(mod, name, ("beforePlace", "beforeRoute", "route"))
     hooks = {h: getattr(mod, h) for h in
              ("beforePlace", "beforeRoute", "route")
              if getattr(mod, h, None) is not None}

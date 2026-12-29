@@ -277,18 +277,21 @@ def cost(ctx, cicfile, techfile, cell, top):
 @click.option("--check-connectivity", is_flag=True, help="Run full connectivity check after routing")
 @click.option("--strict", is_flag=True, help="Check connectivity after every route and stop at the first short")
 @click.option("--tech","techfile",default=None,help="Tech file (.tech); default ../tech/cic/<techlib>.tech. For an IP that keeps its own rules beside the shared technology.")
-def xsch2mag(ctx,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connectivity,strict,techfile):
+@click.option("--classic", is_flag=True, help="Accept a sidecar of plain functions, the old kind. For a finished design that shall not be changed.")
+def xsch2mag(ctx,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connectivity,strict,techfile,classic):
     """Netlist a xschem to spice, and load file to Magic.
 
     ONE command for every cell, and one pass. The design file decides
     what the cell is made of:
 
-      - a module of plain hooks (beforePlace, afterPlace, ...) is a
-        classic pycell: devices, placed and routed
-      - a SidecarCell subclass is a sidecar, the same
-      - a sidecar declaring ``routes`` is made of SUBCELLS: it splits
+      - its sidecar <CELL>.py is a SidecarCell subclass: devices,
+        placed and routed. There is none: an empty one is written
+      - a sidecar that holds Stack classes is made of SUBCELLS: it splits
         its own netlist, builds a cell per part and assembles them,
         all in this one command (see LayoutCell.hierarchy)
+
+    A sidecar of plain functions, the old kind, is refused unless
+    --classic is given.
 
     A hierarchical cell used to need `make subcells hier` by hand,
     with a generated <CELL>_HIER.spice and a second process between
@@ -297,6 +300,8 @@ def xsch2mag(ctx,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connectivity
     having broken rather than the command being wrong.
     """
 
+    #- before the netlist: it takes longer than reading the sidecar
+    _check_sidecar(libdir + lib, cell, classic)
     os.system(f"make xsch LIB={lib} CELL={cell}")
 
     spi = "xsch/" + cell + ".spice"
@@ -318,17 +323,38 @@ def xsch2mag(ctx,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connectivity
 @click.option("--check-connectivity", is_flag=True, help="Run full connectivity check after routing")
 @click.option("--strict", is_flag=True, help="Check connectivity after every route and stop at the first short")
 @click.option("--tech","techfile",default=None,help="Tech file (.tech); default ../tech/cic/<techlib>.tech. For an IP that keeps its own rules beside the shared technology.")
-def spi2mag(ctx,spi,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connectivity,strict,techfile):
+@click.option("--classic", is_flag=True, help="Accept a sidecar of plain functions, the old kind. For a finished design that shall not be changed.")
+def spi2mag(ctx,spi,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connectivity,strict,techfile,classic):
     """Translate a SPICE file to Magic"""
+    _check_sidecar(libdir + lib, cell, classic)
     _spi2mag(spi,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connectivity,strict,techfile)
 
 
 
+def _check_sidecar(dirname, cell, classic):
+    """Refuse a sidecar of plain functions, before anything is touched."""
+    from cicpy import sidecar
+    sidecar.allow_classic = classic
+    try:
+        mod = sidecar.import_beside(dirname, cell)
+    except Exception:
+        #- it does not import: the build says so, and why
+        return
+    try:
+        sidecar.check_classic(mod, cell)
+    except sidecar.ClassicSidecar as e:
+        raise click.ClickException(str(e))
+
+
 def _spi2mag(spi,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connectivity=False,strict=False,techfile=None):
     """Build one cell, or leave nothing behind claiming to be it."""
+    from cicpy.sidecar import ClassicSidecar
     try:
         return _spi2mag_build(spi,lib,cell,libdir,techlib,xspace,yspace,
                               gbreak,check_connectivity,strict,techfile)
+    except ClassicSidecar as e:
+        #- the sidecar of a stack. Nothing was built, so nothing is stale
+        raise click.ClickException(str(e))
     except Exception:
         #- A BUILD THAT FAILED MUST NOT LEAVE LAST RUN'S ANSWER
         #- STANDING. Nothing is written until the printer runs at the
@@ -376,6 +402,7 @@ def _spi2mag_build(spi,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connec
     #- the class's own business (see SidecarCell).
     dirname = libdir + lib + os.path.sep
     from cicpy.sidecar import load_sidecar_class
+    _ensure_sidecar(dirname, cell)
     _side = load_sidecar_class(dirname, cell)
     if _side is not None:
         design.registerLayoutCellClass(cell, _side)
@@ -397,11 +424,10 @@ def _spi2mag_build(spi,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connec
         lcell.place_yspace = list(map(lambda x: int(x),yspace.split(",")))
     else:
         lcell.place_yspace = [int(yspace)]
+    lcell.place_given = True
 
 
     lcell.dirname = libdir + lib + os.path.sep
-
-    _ensure_default_pycell(lcell.dirname, lcell.name)
 
     pycell = None
     pycellData = None
@@ -413,8 +439,7 @@ def _spi2mag_build(spi,lib,cell,libdir,techlib,xspace,yspace,gbreak,check_connec
         #- passes.
         pycell = lcell
     else:
-        #- any other module is a classic pycell, hooks and data as
-        #- ever -- the escape hatch for a cell the recipe cannot say
+        #- only with --classic, or an old empty template
         pycell = import_beside(lcell.dirname, lcell.name)
     if pycell is not None:
         if(hasattr(pycell,"data")):
@@ -579,55 +604,39 @@ def _write_subcell_views(design,lcell,libdir,lib,rules):
              f"<techfile> <SUBCELL> --I <device-library>.cic")
 
 
-def _ensure_default_pycell(dirname, cell):
-    pycell_path = os.path.join(dirname, cell + ".py")
-    if os.path.exists(pycell_path):
+def _ensure_sidecar(dirname, cell):
+    path = os.path.join(dirname, cell + ".py")
+    if os.path.exists(path):
         return
 
     os.makedirs(dirname, exist_ok=True)
-    with open(pycell_path, "w") as fo:
-        fo.write(_default_pycell_template(cell))
-    log.info(f"Created default pycell {pycell_path}")
+    with open(path, "w") as fo:
+        fo.write(_empty_sidecar(cell))
+    log.info(f"Created the sidecar {path}")
 
 
-def _default_pycell_template(cell):
-    return f'''"""cicpy layout hooks for {cell}.
-
-Uncomment the hooks you need. Each hook receives the LayoutCell object
-as ``layout``.
-"""
+def _empty_sidecar(cell):
+    from cicpy.sidecar import class_name
+    return f'''"""{cell}: how cicpy makes the layout from the schematic."""
+from cicpy.sidecar import SidecarCell
 
 
-# def beforePlace(layout):
-#     pass
+class {class_name(cell)}(SidecarCell):
+    """The steps run in this order, and each has an empty method in
+    SidecarCell or one that does something: call super() first.
 
+        beforePlace   settings for the placement
+        afterPlace    groups, stacks and tap cells
+        beforeRoute   the routes to draw
+        afterRoute    what needs the finished routes
+        afterPorts    the ports
+    """
 
-# def afterPlace(layout):
-#     pass
+    def afterPlace(self, layout):
+        super().afterPlace(layout)
 
-
-# def beforeRoute(layout):
-#     pass
-
-
-# def afterRoute(layout):
-#     pass
-
-
-# def beforePaint(layout):
-#     pass
-
-
-# def afterPaint(layout):
-#     pass
-
-
-# def beforePorts(layout):
-#     pass
-
-
-# def afterPorts(layout):
-#     pass
+    def beforeRoute(self, layout):
+        super().beforeRoute(layout)
 '''
 
 

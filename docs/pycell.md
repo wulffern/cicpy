@@ -1,22 +1,31 @@
 ---
 layout: default
-title: Pycell API
+title: Sidecar API
 nav_order: 6
 ---
 
-# Custom Pycell API
+# Sidecar API
 
-> The current way to write a cell is the **SidecarCell** — one
-> declarative class per cell — described in the
-> [field guide](/cicpy/agent_layout). This page documents the
-> underlying machinery, which the sidecar is built on and which
-> classic pycells still use.
+The layout of a cell is described by its **sidecar**, a Python file named `<CELL>.py` in the cell's library directory. It holds one class, a `SidecarCell`, and `cicpy sch2mag` and `cicpy spi2mag` call the hooks of the class at defined points in the layout pipeline. The [field guide](/cicpy/agent_layout) says how to write one.
 
-When `cicpy sch2mag` or `cicpy spi2mag` processes a cell, it looks for a Python file named `<CELL>.py` in the cell's library directory. If found, the file is imported and its hook functions are called at defined points in the layout pipeline.
+If the file does not exist, `spi2mag`/`sch2mag` creates an empty one. Existing files are never overwritten.
 
-If the file does not exist, `spi2mag`/`sch2mag` creates a default commented template with the available hooks. Existing files are never overwritten.
+```python
+from cicpy.sidecar import SidecarCell
 
-This page documents the hook protocol and every API that is safe to call from a pycell.
+
+class REY_EX(SidecarCell):
+
+    def afterPlace(self, layout):
+        super().afterPlace(layout)
+        ...
+```
+
+`layout` is the cell itself, the same object as `self`. `SidecarCell` has a method of its own for each hook, and `super()` runs it. Call it first.
+
+> **Sidecars of plain functions.** A sidecar used to be a module with the hooks as plain functions, and a dict called `data`. cicpy refuses it now, and says how to turn it into a class. Nothing is built, and the layout that is there is not touched. A finished design that shall not be changed can still be built with `--classic`, for example `make mag CELL=LELOTEMP_CMP OPT=--classic`.
+
+This page documents the hook protocol and every API that is safe to call from a sidecar.
 
 ## File Location and Loading
 
@@ -24,9 +33,7 @@ This page documents the hook protocol and every API that is safe to call from a 
 design/<LIB>/<CELL>.py
 ```
 
-The file is imported dynamically. It receives the `LayoutCell` object (`layout`) as the first argument to every hook function.
-
-The file may also expose a top-level `data` dict (see [Data dict hooks](#data-dict-hooks)).
+The file is imported dynamically. Each hook gets the `LayoutCell` object, `layout`.
 
 ## Hook Execution Order
 
@@ -52,7 +59,8 @@ Not every hook needs to be defined. Only define the ones your cell requires.
 Set coarse global policy before placement runs.
 
 ```python
-def beforePlace(layout):
+def beforePlace(self, layout):
+    super().beforePlace(layout)
     layout.noPowerRoute = True          # disable automatic M4 power sheet
     layout.place_xspace = [0]           # horizontal gap between groups (tech units)
     layout.place_yspace = [0]           # vertical gap between groups (tech units)
@@ -64,7 +72,8 @@ def beforePlace(layout):
 Reshape the physical organization after the default placement. This is where the floorplan is built.
 
 ```python
-def afterPlace(layout):
+def afterPlace(self, layout):
+    super().afterPlace(layout)
     nmos = layout.makeCellGroup("nmos")
     stack = nmos.addStack("bias", layout.getSortedInstancesByInstanceName("xbias"))
     stack.addTaps()
@@ -81,7 +90,8 @@ def afterPlace(layout):
 Express all routing intent. Called after placement and dummy-route setup are complete.
 
 ```python
-def beforeRoute(layout):
+def beforeRoute(self, layout):
+    super().beforeRoute(layout)
     layout.addRouteRing("M1", "VDD", "t", widthmult=3, spacemult=2)
     layout.addRouteRing("M1", "VSS", "b", widthmult=3, spacemult=2)
     layout.addPowerConnection("VDD", "", "top")
@@ -103,31 +113,16 @@ Late-stage work after routing, before the final paint/port phase.
 Final adjustments before ports are added. Commonly used to normalize the origin:
 
 ```python
-def afterPaint(layout):
+def afterPaint(self, layout):
+    super().afterPaint(layout)
     layout.resetOrigin(1)
 ```
 
 ---
 
-## Data Dict Hooks
-
-Instead of (or in addition to) Python functions, a pycell can define a top-level `data` dict. This lets simple method calls be expressed as configuration rather than code.
-
-```python
-data = {
-    "afterPaint": [
-        {"resetOrigins": [[1]]},
-    ]
-}
-```
-
-Each key matches a hook name. The value is a list of `{methodName: [args]}` dicts. The method is called on the `LayoutCell` object with the given arguments. Plural method names (ending in `s`) are expanded to call the singular form once per item in the list.
-
----
-
 ## LayoutCell API
 
-The `layout` object passed to every hook is a `LayoutCell`. The following methods are available from pycell files.
+The `layout` object passed to every hook is a `LayoutCell`. The following methods are available from a sidecar.
 
 ### Placement control properties
 
@@ -414,7 +409,7 @@ layout.addRouteConnection("^VBP2$", "", "M4", "top", "", excludeInstances="^xfil
 #### `addRouteGroup(net) → RouteGroup`
 
 Return a chainable route builder for one logical net. A route group emits normal
-routes internally, but lets a pycell describe a trunk-and-exit route as one
+routes internally, but lets a sidecar describe a trunk-and-exit route as one
 logical operation.
 
 ```python
@@ -558,56 +553,57 @@ nmos.addOrthogonalConnectivityRoute(verticalLayer, horizontalLayer, regex, optio
 
 ```python
 # design/MYLIB/MYCELL.py
+from cicpy.sidecar import SidecarCell
 
-data = {
-    "afterPaint": [
-        {"resetOrigins": [[1]]},
-    ]
-}
 
-def beforePlace(layout):
-    layout.noPowerRoute = True
-    layout.place_xspace = [0]
-    layout.place_yspace = [0]
-    layout.place_groupbreak = [4]
+class MYCELL(SidecarCell):
 
-def afterPlace(layout):
-    branch_gap = 2 * layout.um
+    def beforePlace(self, layout):
+        super().beforePlace(layout)
+        layout.noPowerRoute = True
+        layout.place_xspace = [0]
+        layout.place_yspace = [0]
+        layout.place_groupbreak = [4]
 
-    nmos = layout.makeCellGroup("nmos")
-    bias  = nmos.addStack("bias",  layout.getSortedInstancesByInstanceName("xbias"))
-    diff  = nmos.addStack("diff",  layout.getSortedInstancesByInstanceName("xdiff"))
+    def afterPlace(self, layout):
+        super().afterPlace(layout)
+        branch_gap = 2 * layout.um
 
-    pmos = layout.makeCellGroup("pmos")
-    load  = pmos.addStack("load",  layout.getSortedInstancesByInstanceName("xload"))
+        nmos = layout.makeCellGroup("nmos")
+        bias  = nmos.addStack("bias",  layout.getSortedInstancesByInstanceName("xbias"))
+        diff  = nmos.addStack("diff",  layout.getSortedInstancesByInstanceName("xdiff"))
 
-    pmos.abutRight(nmos, space=branch_gap)
+        pmos = layout.makeCellGroup("pmos")
+        load  = pmos.addStack("load",  layout.getSortedInstancesByInstanceName("xload"))
 
-    bias.addTaps()
-    diff.addTaps()
-    load.addTaps()
+        pmos.abutRight(nmos, space=branch_gap)
 
-    nmos.updateBoundingRect()
-    pmos.updateBoundingRect()
-    nmos.routeDummyDevices()
-    pmos.routeDummyDevices()
+        bias.addTaps()
+        diff.addTaps()
+        load.addTaps()
 
-    # stash groups for use in beforeRoute
-    layout._scopes = {"nmos": nmos, "pmos": pmos, "bias": bias, "diff": diff}
+        nmos.updateBoundingRect()
+        pmos.updateBoundingRect()
+        nmos.routeDummyDevices()
+        pmos.routeDummyDevices()
 
-def beforeRoute(layout):
-    scopes = layout._scopes
-    nmos = scopes["nmos"]
-    pmos = scopes["pmos"]
+        # stash groups for use in beforeRoute
+        layout._scopes = {"nmos": nmos, "pmos": pmos, "bias": bias, "diff": diff}
 
-    layout.addRouteRing("M1", "VDD", "t", widthmult=3, spacemult=2)
-    layout.addRouteRing("M1", "VSS", "b", widthmult=3, spacemult=2)
-    layout.addPowerConnection("VDD", "", "top")
-    layout.addPowerConnection("VSS", "", "bottom")
+    def beforeRoute(self, layout):
+        super().beforeRoute(layout)
+        scopes = layout._scopes
+        nmos = scopes["nmos"]
+        pmos = scopes["pmos"]
 
-    # Bias net: vertical M2 trunk connecting all xbias instances
-    scopes["bias"].addConnectivityRoute("M2", "^IBP$", "||", "", 1, "")
+        layout.addRouteRing("M1", "VDD", "t", widthmult=3, spacemult=2)
+        layout.addRouteRing("M1", "VSS", "b", widthmult=3, spacemult=2)
+        layout.addPowerConnection("VDD", "", "top")
+        layout.addPowerConnection("VSS", "", "bottom")
 
-    # Output: orthogonal route using M2 vertical / M3 horizontal
-    layout.addOrthogonalConnectivityRoute("M2", "M3", "^VOUT$", "onTopLeft,track4", 1, "", "")
+        # Bias net: vertical M2 trunk connecting all xbias instances
+        scopes["bias"].addConnectivityRoute("M2", "^IBP$", "||", "", 1, "")
+
+        # Output: orthogonal route using M2 vertical / M3 horizontal
+        layout.addOrthogonalConnectivityRoute("M2", "M3", "^VOUT$", "onTopLeft,track4", 1, "", "")
 ```

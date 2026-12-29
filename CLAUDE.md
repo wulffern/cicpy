@@ -185,18 +185,20 @@ Each printer takes a `Design` and writes output files:
 ### spi2mag / sch2mag flow
 
 1. Parse SPICE → build `LayoutCell` with instances
-2. Load pycell hook if `<libdir>/<lib>/<CELL>.py` exists (dynamically imported)
+2. Load the sidecar `<libdir>/<lib>/<CELL>.py` (dynamically imported). It is written, empty, if it does not exist
 3. Call `lcell.layout(pycell, pycellData)` — runs placement, routing, cuts
 4. Optionally run connectivity checks (`--check-connectivity`)
 5. Write `.mag` and `.cic` via `MagicPrinter`
 
-### Pycell hooks
+### Sidecars
 
-Pycell files (`py/<CELL>.py` in an IP repo) are Python modules that customize layout. They are dynamically imported by `spi2mag`. A pycell module may define a `data` dict and hook functions called by `LayoutCell.layout()`:
+A sidecar (`design/<LIB>/<CELL>.py` in an IP repo) holds one class, a `SidecarCell`, that customizes the layout. `LayoutCell.layout()` calls its hooks:
 
 ```
-beforePlace, afterPlace, beforeRoute, afterRoute, beforePaint, afterPaint
+beforePlace, afterPlace, beforeRoute, afterRoute, beforePaint, afterPaint, beforePorts, afterPorts
 ```
+
+A sidecar of plain functions, the old kind, is refused (`check_classic` in `sidecar.py`). `--classic` builds it, for a finished design that shall not be changed.
 
 ### Technology files
 

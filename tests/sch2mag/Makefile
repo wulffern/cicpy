@@ -9,7 +9,7 @@ lelo_temp_sky130a:
 
 test: lelo_temp_sky130a
 	cd lelo_temp_sky130a && git reset --hard
-	cd lelo_temp_sky130a/work && cicpy sch2mag LELO_TEMP_SKY130A LELOTEMP_CMP
+	cd lelo_temp_sky130a/work && cicpy sch2mag --classic LELO_TEMP_SKY130A LELOTEMP_CMP
 	@test -f lelo_temp_sky130a/design/LELO_TEMP_SKY130A/LELOTEMP_CMP.cic
 	@test -f lelo_temp_sky130a/design/LELO_TEMP_SKY130A/LELOTEMP_CMP.mag
 

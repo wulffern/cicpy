@@ -73,7 +73,7 @@ cicpy gui CELL.cic --tech path/to/sky130A.tech \
 
 `Ctrl+R` (or `Run → Rerun spi2mag`) shells out to `make` in the IP root (the directory containing `config.yaml`). Override either with `--rerun-cmd` and `--rerun-cwd` on the command line, or via `Run → Set rerun command…`. The `CICPY_GUI_RERUN_CMD` env var is also honoured.
 
-`Run → Auto-rerun on .py change` (persistent in `QSettings`) watches the active cell's pycell `<CellName>.py` and triggers a debounced rerun whenever it changes on disk. The new `.cic` is then auto-reloaded by the existing `QFileSystemWatcher`. The intended loop is:
+`Run → Auto-rerun on .py change` (persistent in `QSettings`) watches the active cell's sidecar `<CellName>.py` and triggers a debounced rerun whenever it changes on disk. The new `.cic` is then auto-reloaded by the existing `QFileSystemWatcher`. The intended loop is:
 
 1. Edit `<CellName>.py` (or the sidecar `<CellName>.groups.yaml`)
 2. Save
@@ -100,16 +100,17 @@ groups:
     member_regex: ['^xn_mirr_bias\d+']
 ```
 
-Phases 4b–4f layer route/placement intent into the same YAML, where it'll be consumed by a `cicpy.groups.apply()` helper inside the pycell.
+Phases 4b–4f layer route/placement intent into the same YAML, where it'll be consumed by a `cicpy.groups.apply()` helper inside the sidecar.
 
-### Pycell consumption (Phase 4d)
+### Sidecar consumption (Phase 4d)
 
-The pycell opts into the YAML-driven flow with one call:
+The sidecar opts into the YAML-driven flow with one call:
 
 ```python
 import cicpy.groups as gp
 
-def beforePlace(layout):
+def beforePlace(self, layout):
+    super().beforePlace(layout)
     # honours <CellName>.groups.yaml next to this .py file
     gp.apply(layout)
 ```
@@ -118,7 +119,7 @@ Each visible group with a `placement.stack: true` entry becomes a
 `makeCellGroup(parent).addStack(name, ...)` call. Members are taken from
 `placement.instances_regex` if set, otherwise from `member_regex`, otherwise
 from `members` (joined as an exact-match regex). Returns
-`{group_name: stack_object}` so the pycell can plug the result into
+`{group_name: stack_object}` so the sidecar can plug the result into
 `addRouteConnection`, etc.
 
 ```yaml

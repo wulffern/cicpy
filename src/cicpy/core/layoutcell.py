@@ -3013,10 +3013,13 @@ class LayoutCell(Cell):
         """
         try:
             from .subcell import run_stack_pycells
+            from cicpy.sidecar import ClassicSidecar
         except Exception:
             return
         try:
             run_stack_pycells(self, log=self.log)
+        except ClassicSidecar:
+            raise
         except Exception as e:
             self.log.error(f"stack pycells: {e}")
 

@@ -42,8 +42,8 @@ Start here:
 - [Routing](/cicpy/routes) — the Path story API and the canned shapes
 - [MCP server](/cicpy/mcp) — the same inspection as tools for an agent
 - [Layout flow internals](/cicpy/layout) — what sch2mag actually does
-- [Pycell API](/cicpy/pycell) — the classic hook protocol (the
-  sidecar in the field guide is the current form)
+- [Sidecar API](/cicpy/pycell) — the hooks of a sidecar, and every
+  method they can call
 
 Examples and views:
 

@@ -10,7 +10,7 @@ executes the compiled spec:
     channel between the rows and one per column -> supply rings and
     guard connections -> the stack-level router -> publish.
 
-A classic <CELL>.py pycell -- module-level hooks and `data`, no
+A classic <CELL>.py pycell (--classic) -- module-level hooks and `data`, no
 Subcell classes -- still works exactly as before, for the cell that
 needs something the recipe cannot say.
 
@@ -156,9 +156,12 @@ class SidecarPycell:
         layout._sidecar_spec = self.spec
         p = self.spec.get("place", {})
         layout.noPowerRoute = True
-        layout.place_xspace = [p.get("xspace", 0)]
-        layout.place_yspace = [p.get("yspace", 0)]
-        layout.place_groupbreak = [p.get("groupbreak", 10)]
+        #- a value from the command line counts where the cell names none
+        for attr, key, usual in (("place_xspace", "xspace", 0),
+                                 ("place_yspace", "yspace", 0),
+                                 ("place_groupbreak", "groupbreak", 10)):
+            if key in p or not getattr(layout, "place_given", False):
+                setattr(layout, attr, [p.get(key, usual)])
         #- a cell that declares no stacks is placed by the group names of
         #- its instances: a column per group, from the bottom in the order
         #- of the numbers
@@ -785,9 +788,12 @@ class SidecarPycell:
         parent's name is what makes it come out right.
         """
         from .subcell import run_stack_pycells
+        from cicpy.sidecar import ClassicSidecar
         try:
             run_stack_pycells(self, log=self.log,
                               parent_name=self.parent_name or None)
+        except ClassicSidecar:
+            raise
         except Exception as e:
             self.log.error(f"stack pycells: {e}")
 

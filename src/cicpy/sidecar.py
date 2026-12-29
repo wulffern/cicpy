@@ -76,8 +76,8 @@ netlist between two passes, and no role to pass to a constructor.
 
 `compile()` turns the class into the spec dict the recipes consume;
 detection in cic.py is by content: a module defining a SidecarCell
-subclass is a sidecar, a module with module-level hooks and `data`
-is a classic pycell, as ever.
+subclass is a sidecar. A module with module-level hooks and `data`, the
+old kind, is refused unless --classic is given (check_classic).
 """
 import itertools
 import logging
@@ -126,7 +126,11 @@ def _attrs(cls, keys):
     for base in _user_bases(cls):
         for k in keys:
             if k in vars(base):
-                out[k] = vars(base)[k]
+                v = vars(base)[k]
+                #- a list that takes some lines to make, `paths` mostly,
+                #- can be a property. It is asked of the class: there is
+                #- no placed stack yet
+                out[k] = v.fget(cls) if isinstance(v, property) else v
     return out
 
 
@@ -428,6 +432,55 @@ def _warn_absolute_wires(where, entry):
                 f"trunkleft, which the router now emits.")
 
 
+class ClassicSidecar(Exception):
+    """A sidecar of plain functions, where a class is wanted."""
+
+
+#- `cicpy sch2mag --classic` sets it: build with a sidecar of plain
+#- functions. For a design that is finished and shall not be changed.
+allow_classic = False
+
+HOOKS = ("beforePlace", "afterPlace", "beforeRoute", "afterRoute",
+         "beforePaint", "afterPaint", "beforePorts", "afterPorts")
+
+
+def check_classic(mod, name, hooks=HOOKS + ("data",)):
+    """Raise ClassicSidecar if `mod` is a sidecar of plain functions.
+
+    A module with none of the hooks says nothing about the layout. That
+    is the old empty template, and it is let through.
+    """
+    if mod is None or allow_classic or sidecar_from_module(mod):
+        return
+    found = [h for h in hooks if getattr(mod, h, None) is not None]
+    if not found:
+        return
+    hook = next((h for h in found if h != "data"), "afterPlace")
+    raise ClassicSidecar(f"""{name}.py is a sidecar of plain functions \
+({', '.join(found)}), and cicpy wants a class:
+
+    from cicpy.sidecar import SidecarCell
+
+
+    class {class_name(name)}(SidecarCell):
+
+        def {hook}(self, layout):
+            super().{hook}(layout)
+            ...
+
+Nothing is built, and the layout that is there is not touched. A finished
+design that shall not be changed can be built as it is with --classic:
+
+    make mag CELL={name} OPT=--classic
+""")
+
+
+def class_name(cell):
+    """A cell's name as the name of a class."""
+    name = re.sub(r"\W", "_", cell)
+    return name if name.isidentifier() else "CELL_" + name
+
+
 def sidecar_from_module(mod):
     """The module's SidecarCell class -- or None.
 
@@ -499,6 +552,7 @@ def load_sidecar_class(dirname, name):
     mod = import_beside(dirname, name)
     if mod is None:
         return None
+    check_classic(mod, name)
     return sidecar_from_module(mod)
 
 

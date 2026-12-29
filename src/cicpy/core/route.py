@@ -88,6 +88,7 @@ class Route(Cell):
         self.cuts = 2
         self.vcuts = 1
         self.routeWidthRule = "width"
+        self.wireWidthRule = ""
         self.fillvcut = False
         self.fillhcut = False
         self.antenna = False
@@ -232,6 +233,17 @@ class Route(Cell):
                 self.log.error(f"Route {self.net}: {self.routeLayer} has no rule "
                           f"'{self.routeWidthRule}'; using 'width'")
                 self.routeWidthRule = "width"
+        #- the width of a STRAIGHT wire, which is otherwise its pins'.
+        #- Its own name, for ciccreator ignores routeWidth there, and a
+        #- compile has to draw the old object files as it did.
+        self.wireWidthRule = get_str(r"wireWidth=([^,\s+,$]+)", "")
+        if self.wireWidthRule:
+            _r = Rules.getInstance()
+            if (_r is not None and _r.hasRules()
+                    and not _r.hasRule(self.routeLayer, self.wireWidthRule)):
+                self.log.error(f"Route {self.net}: {self.routeLayer} has no rule "
+                          f"'{self.wireWidthRule}'; using the pins' width")
+                self.wireWidthRule = ""
         self.startLayer = get_str(r"startLayer=([^,\s+,$]+)", "")
         self.stopLayer = get_str(r"stopLayer=([^,\s+,$]+)", "")
 
@@ -1058,9 +1070,14 @@ class Route(Cell):
         
         def wire(r1, r2):
             height = min(r1.height(), r2.height())
-            #- as wide as the pins, unless the route names a width
-            if self.routeWidthRule != "width":
-                height = Rules.getInstance().get(self.routeLayer, self.routeWidthRule)
+            #- as wide as the pins, unless the route names a width.
+            #- ciccreator never read routeWidth here, so a compile does
+            #- not either
+            rule = self.wireWidthRule
+            if not rule and self.routeWidthRule != "width" and Route.compat != "ciccreator":
+                rule = self.routeWidthRule
+            if rule:
+                height = Rules.getInstance().get(self.routeLayer, rule)
             center = r1.centerY()
             r = Rect(self.routeLayer, r1.x1, center - height/2.0,
                      r2.x2 - r1.x1, height)

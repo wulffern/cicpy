@@ -19,9 +19,11 @@ jnw_atr_sky130a:
   remote: git@github.com:analogicus/jnw_atr_sky130A.git
   revision: main
 
+#- the last version that ciccreator can compile: the cells after it use
+#- methods that only cicpy has
 rey_tr_sky130a:
   remote: git@github.com:wulffern/rey_tr_sky130a.git
-  revision: main
+  revision: 54c9a13
 
 rey_atr_sky130a:
   remote: git@github.com:wulffern/rey_atr_sky130a.git

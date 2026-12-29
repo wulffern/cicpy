@@ -299,6 +299,8 @@ of the via stack in the second. Only the second is about vias.
   design should say: each survives a resize and a change of technology.
   The router emits these, never a coordinate.
 - `routeWidth=<rule>`
+- `wireWidth=<rule>`: the width of a straight wire (`-`), which is otherwise
+  that of its pins. A compile ignores `routeWidth` there, as ciccreator does
   Uses another width rule from the technology file instead of `width`.
 - `startLayer=<layer>`, `stopLayer=<layer>`
   Forces the copied start/stop rectangles onto a specific layer before route

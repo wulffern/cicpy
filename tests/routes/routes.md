@@ -247,6 +247,8 @@ asset_name: ROUTE_ORTHOGONAL.svg
 - `trackN`
   Moves the left/right trunk by `N * ROUTE.horizontalgrid`.
 - `routeWidth=<rule>`
+- `wireWidth=<rule>`: the width of a straight wire (`-`), which is otherwise
+  that of its pins. A compile ignores `routeWidth` there, as ciccreator does
   Uses another width rule from the technology file instead of `width`.
 - `startLayer=<layer>`, `stopLayer=<layer>`
   Forces the copied start/stop rectangles onto a specific layer before route generation.

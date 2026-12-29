@@ -370,6 +370,17 @@ class SidecarPycell:
         rs = [r for r in rs if r is not None]
         return rs[0] if rs else None
 
+    @staticmethod
+    def pathWidth(e, layout):
+        """The width of a declared path. `wide` counts the widths of a
+        normal wire, so a supply strap is `wide=3` in any technology."""
+        if "wide" in e:
+            rules = Rules.getInstance()
+            return int(e["wide"] * max(rules.get(m, "width")
+                                       for m in layout._metalStack()
+                                       if rules.hasRule(m, "width")))
+        return e.get("width")
+
     def routePaths(self, layout):
         """Lay every path this cell DECLARES, in the order declared.
 
@@ -391,6 +402,7 @@ class SidecarPycell:
             at       which edge of the start rect to leave from
             options  cut options, "1cuts,2vcuts" by default
             steps    [(stepName, *args)], applied in order
+            wide     the width, as a number of normal wire widths
 
         TWO SCOPES, because a cell has two kinds of net. A crossing net
         between two BLOCKS names its two ends -- `start`/`stop`, one
@@ -434,7 +446,7 @@ class SidecarPycell:
                 p = layout.path(net, e.get("layer") or a.layer,
                                 start=[a], stop=[b],
                                 options=e.get("options", "1cuts,2vcuts"),
-                                width=e.get("width"))
+                                width=self.pathWidth(e, layout))
                 p.start(at=e.get("at"))
             else:
                 layer = e.get("layer")
@@ -448,7 +460,7 @@ class SidecarPycell:
                                 options=e.get("options", "1cuts,2vcuts"),
                                 includeInstances=e.get("pins", ""),
                                 excludeInstances=e.get("not_pins", ""),
-                                width=e.get("width"))
+                                width=self.pathWidth(e, layout))
                 if not p.stopRects:
                     layout.log.error(
                         f"paths: {net} has no pin on {layer} in "

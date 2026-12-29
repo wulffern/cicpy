@@ -22,6 +22,7 @@ never abutted; it lives inside the StackGroup that produced it and
 exposes a subset of its routed nets as Ports.
 """
 
+import math
 import re
 
 from .cell import Cell
@@ -1367,13 +1368,56 @@ class StackGroup(CellGroup):
             f"{bar.x1},{bar.y1}..{bar.x2},{bar.y2}")
         return bar
 
-    def addTaps(self, prefix=None):
+    #- the suffix of a library's SHORT tap: the same guard with one
+    #- empty outer row less, so a tapped column is a whole number of
+    #- device rows tall. Only a grid placement asks for it.
+    SHORT_TAP = "S"
+
+    def _cell_height(self, name):
+        """A library cell's height as an INSTANCE of it will have it --
+        the same box Instance.calcBoundingRect takes, so the tap lands
+        flush under the column whichever way that box is decided."""
+        from .route import Route
+        cell = self.layout.parent.getLayoutCell(name)
+        if Route.compat == "ciccreator":
+            return int(cell.height())
+        return int(cell.calcBoundingRect().height())
+
+    def tapCells(self, short=False):
+        """(bot, top, height) of the taps this column takes.
+
+        (None, None, 0) for a column that has none -- a cap bank, a
+        library without the cells. `short` asks for the short tap and
+        falls back, loudly, to the ordinary one: an untapped column is
+        worse than one that is off the grid, and the grid check says
+        which column it was.
+        """
+        if not self.instances:
+            return None, None, 0
+        self.sort()
+        base = self.instances[0]
+        if short:
+            bot = self._resolve_tap_cell(base.cell, "CTAPBOT" + self.SHORT_TAP)
+            top = self._resolve_tap_cell(base.cell, "CTAPTOP" + self.SHORT_TAP)
+            if bot is not None and top is not None:
+                return bot, top, self._cell_height(bot)
+            if self._resolve_tap_cell(base.cell, "CTAPBOT") is not None:
+                self.layout.log.error(
+                    f"grid: no short tap ({self._tap_name(base.cell, 'CTAPBOT' + self.SHORT_TAP)}) "
+                    f"for {base.cell}; stack {self.name} takes the ordinary tap "
+                    f"and will be off the grid")
+        bot = self._resolve_tap_cell(base.cell, "CTAPBOT")
+        top = self._resolve_tap_cell(base.cell, "CTAPTOP")
+        if bot is None or top is None:
+            return None, None, 0
+        return bot, top, self._cell_height(bot)
+
+    def addTaps(self, prefix=None, short=False):
         if not self.instances:
             return self
         self.sort()
         base = self.instances[0]
-        bot_cell = self._resolve_tap_cell(base.cell, "CTAPBOT")
-        top_cell = self._resolve_tap_cell(base.cell, "CTAPTOP")
+        bot_cell, top_cell, tap_h = self.tapCells(short)
         if bot_cell is None or top_cell is None:
             self.layout.log.warning(
                 f"No tap cells found for {base.cell}, stack {self.name} is left untapped")
@@ -1381,7 +1425,7 @@ class StackGroup(CellGroup):
         name = prefix or self.name
         y_lo = min(int(i.y1) for i in self.instances)
         y_hi = max(int(i.y2) for i in self.instances)
-        bot = self.layout.addPhysicalInstance(bot_cell, f"xstack_{name}_bot", int(base.x1), y_lo - 24000)
+        bot = self.layout.addPhysicalInstance(bot_cell, f"xstack_{name}_bot", int(base.x1), y_lo - tap_h)
         top = self.layout.addPhysicalInstance(top_cell, f"xstack_{name}_top", int(base.x1), y_hi)
         if bot is not None and bot not in self.tap_instances:
             self.tap_instances.append(bot)
@@ -1493,8 +1537,45 @@ class StackGroup(CellGroup):
             dummy.updateBoundingRect()
         return dummy
 
+    def padToGrid(self, grid, short=True, direction="bottom"):
+        """Add the fills that put the tapped column on `grid`.
+
+        A tapped column is `devices + 2 taps` tall, and with the short
+        tap that is a whole number of device rows: a multiple of the
+        grid when the row count says so (rey_atr: 4 um rows, 2.0 um
+        taps, 8 um grid -> an ODD number of devices). The fills come
+        after the ones the netlist or height matching already made,
+        numbered on from them, so a second run finds the same column.
+
+        Returns how many were added; -1 when no number of fills gets
+        there (the device does not divide the grid), which the caller
+        reports with the box it measured.
+        """
+        if not self.instances or grid <= 0:
+            return 0
+        self.sort()
+        _bot, _top, tap_h = self.tapCells(short)
+        base = self.instances[0]
+        dev_h = int(base.height())
+        if dev_h <= 0:
+            return -1
+        tall = int(self.height()) + 2 * tap_h
+        #- the heights repeat modulo the grid after this many fills,
+        #- so a count that works is among the first `period`
+        period = grid // math.gcd(grid, dev_h)
+        need = next((n for n in range(period)
+                     if (tall + n * dev_h) % grid == 0), -1)
+        if need <= 0:
+            return need
+        have = sum(1 for i in self.instances
+                   if (getattr(i, "instanceName", "") or "")
+                   .startswith(f"xfill_{self.name}_"))
+        self.fillDummyTransistors(None, direction=direction,
+                                  count=have + need, first=have)
+        return need
+
     def fillDummyTransistors(self, target_height, direction="top",
-                             count=None):
+                             count=None, first=0):
         """Pad the column with dummy devices.
 
         Two ways to say how many, and `count` is the stronger one:
@@ -1515,7 +1596,9 @@ class StackGroup(CellGroup):
         elif current_height >= target_height:
             return self
         base = self.instances[0]
-        dummy_index = 0
+        #- `first`: fills 0..first-1 are already in the column, and
+        #- looking one up by name again would MOVE it (padToGrid)
+        dummy_index = first
 
         def more():
             if count is not None:

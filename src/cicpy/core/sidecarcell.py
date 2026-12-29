@@ -18,6 +18,7 @@ Spec shape (all placement keys optional; their presence enables
 this; cicpy/sidecar.py compiles the module into exactly this dict):
 
     place:      {groupbreak: 6, channel: 6}          # channel in um
+                {grid: 8}     # opt in: every block on an 8 um grid
     subcells:
       - name: p_bias
         match: '...'          # as before: membership for publication
@@ -40,6 +41,32 @@ from .layoutcell import LayoutCell
 from .rules import Rules
 
 log = logging.getLogger("SidecarPycell")
+
+
+#- ------------------------------------------------------------
+#- place = {"grid": 8}: the brick grid, opt in
+#- ------------------------------------------------------------
+#- A library whose devices share one footprint (rey_atr: every
+#- transistor 8 x 4 um, a resistor unit 16 x 4, a MiM cap 8 x 8) only
+#- needs the FRAME to agree for blocks to tile: with the ordinary
+#- 2.4 um tap a column is 4N + 4.8 um, which is never a whole number
+#- of caps. The grid asks for the library's short tap (2.0 um, so
+#- 4N + 4), fills a column up to the next grid line, and opens
+#- channels and gaps in whole grid units -- then every block's box is
+#- a multiple of the grid in x and in y, and the boxes land on it.
+#- Without the key nothing here runs.
+#-
+#- One number is a SQUARE brick. A pair is [x, y]: {"grid": [8, 4]}
+#- keeps the 8 um column pitch and counts height in device rows, so
+#- an even column is on the grid as it stands -- no fills, a 4 um
+#- channel -- at the price of rows that differ by half a cap.
+
+def grid_of(spec, um):
+    """The brick grid as (x, y) in layout units; (0, 0) when the cell
+    did not ask."""
+    g = (spec.get("place", {}) or {}).get("grid", 0)
+    gx, gy = g if isinstance(g, (list, tuple)) else (g, g)
+    return int(round(gx * um)), int(round(gy * um))
 
 
 def length(v, layout):
@@ -85,6 +112,28 @@ def sharedRing(log, left, right):
     return a
 
 
+def snap_up(v, grid):
+    """`v` rounded up to a whole number of grid units.
+
+    Without a grid it is int(v), exactly what the callers did before
+    the grid existed -- a cell that does not opt in must not move.
+    """
+    if not grid:
+        return int(v)
+    return -(-int(round(v)) // grid) * grid
+
+
+def check_on_grid(logger, what, w, h, grid, um):
+    """An off-grid block is an ERROR: it is the one thing the grid is
+    for, and it shows up nowhere else -- DRC and LVS are both happy."""
+    gx, gy = grid
+    if (gx and int(w) % gx) or (gy and int(h) % gy):
+        logger.error(f"grid: {what} is {w / um:.2f} x {h / um:.2f} um, "
+                     f"off the {gx / um:g} x {gy / um:g} um grid")
+        return False
+    return True
+
+
 class SidecarPycell:
     """The FLAT recipe: the devices placed, routed.
 
@@ -126,8 +175,11 @@ class SidecarPycell:
         if not spec.get("stacks"):
             return
         p = spec.get("place", {})
+        grid = gx, gy = grid_of(spec, layout.um)
         channel = length(p["channel"], layout) if "channel" in p \
             else default_channel(15)
+        if gy:
+            channel = snap_up(channel, gy)
 
         insts = sorted(layout.iterInstances(),
                        key=lambda i: getattr(i, "instanceName", ""))
@@ -198,8 +250,28 @@ class SidecarPycell:
             #- lowest pin it is outside every span.
             groups[gname].fillDummyTransistors(direction="bottom",
                                                counts=counts)
+        #- THE GRID: after the fills the design asked for, the ones
+        #- that bring each tapped column up to the next grid line. Only
+        #- in a group that fills at all -- a resistor or a cap column
+        #- takes no dummies, and one of those off the grid is for the
+        #- design to resize, which the check below says.
+        if gy:
+            for gname in sorted(fills):
+                for st in groups[gname].stacks:
+                    n = st.padToGrid(gy, direction="bottom")
+                    if n > 0:
+                        log.info(f"grid: {st.name} takes {n} more "
+                                 f"fill(s) to reach the grid")
         for st in stacks.values():
-            st.addTaps()
+            st.addTaps(short=bool(gy))
+        if gx or gy:
+            for name, st in stacks.items():
+                col = list(st.instances) + list(st.tap_instances)
+                check_on_grid(
+                    log, f"column {name}",
+                    max(int(i.x2) for i in col) - min(int(i.x1) for i in col),
+                    max(int(i.y2) for i in col) - min(int(i.y1) for i in col),
+                    grid, layout.um)
 
         #- rows: abut left to right (bottoms aligned), rows bottom up.
         #- A subcell's `xspace` opens a gap on ITS LEFT: the seam
@@ -221,7 +293,7 @@ class SidecarPycell:
                     layout.log.error("xspace 'share' is for finished cells")
                     continue
                 if gap:
-                    a.translate(int(length(gap, layout)), 0)
+                    a.translate(snap_up(length(gap, layout), gx), 0)
         for g in groups.values():
             g.updateBoundingRect()
         for below, above in zip(row_stacks[:-1], row_stacks[1:]):
@@ -987,8 +1059,16 @@ class HierPycell:
     def placeHier(self):
         spec = self.spec
         hier = spec.get("hier", {})
-        channel = length(hier["channel"], self) if hier.get("channel") is not None \
+        #- THE GRID (place = {"grid": 8}): the subcells were built on
+        #- it, so tiling them keeps it as long as the gaps are whole
+        #- units too -- the channel and every xspace round UP
+        grid = gx, gy = grid_of(spec, self.um)
+        asked = length(hier["channel"], self) if hier.get("channel") is not None \
             else default_channel(20)
+        channel = snap_up(asked, gy) if gy else asked
+        if gy and channel != asked:
+            self.log.info(f"grid: channel {asked / self.um:g} um "
+                          f"-> {channel / self.um:g} um")
         rows = [["x" + n for n in row] for row in spec.get("rows", [])]
         xspace = {"x" + e["name"]: e.get("xspace", 0)
                   for e in spec.get("subcells", [])}
@@ -1023,8 +1103,11 @@ class HierPycell:
                 if gap == "share":
                     x -= sharedRing(self.log, before, sub) if before else 0
                 else:
-                    x += int(length(gap, self))
+                    x += snap_up(length(gap, self), gx)
                 slots[nm] = (x, y)
+                check_on_grid(self.log, f"subcell {cktInst.subcktName}",
+                              int(sub.x2 - sub.x1), int(sub.y2 - sub.y1),
+                              grid, self.um)
                 x += int(sub.x2 - sub.x1)
                 before = sub
                 tallest = max(tallest, int(sub.y2 - sub.y1))

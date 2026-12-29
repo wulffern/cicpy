@@ -393,6 +393,89 @@ below every pin span. A supply-tied bar inside a rail's span blocks
 the lane -- measured, a drain net degraded to an M2 rail whose via
 pads then blocked the gate-tab lane.
 
+### The brick grid: `place = {"grid": 8}`
+
+A column is tap + N rows + tap. With the ordinary 2.4 um tap that is
+`4N + 4.8` um, and a MiM bank is `8M`: the two are never the same
+height, so a row of mixed blocks is ragged and the ragged part is
+white space. The grid makes the frame exactly ONE device row (two
+2.0 um taps), so a column of an ODD count is `4(N + 1)` = 8, 16, 24,
+32 um -- whole 8 x 8 um squares, the same squares the caps are made
+of.
+
+```python
+class MYCELL(SidecarCell):
+    rows = [[r_vs, n_diff, c_ref], [p_load, c_comp]]
+    place = {"grid": 8}      #- um; goes to every subcell with `place`
+    channel = 8              #- rounded UP to whole grid units anyway
+```
+
+With the key set, and only then:
+
+- every column takes the **short tap** (`...CTAPBOTS` / `...CTAPTOPS`,
+  the ordinary name plus `S`). A library without one logs
+  `grid: no short tap (...)` as an ERROR and the column keeps the
+  2.4 um tap, off the grid;
+- every column in a group that fills is **padded with fills at the
+  bottom** to the next grid line (`StackGroup.padToGrid`), after the
+  fills the netlist asked for;
+- `channel` and every `xspace` **round up** to whole grid units;
+- a column or a subcell whose box is not a whole number of units is
+  an **ERROR**, `grid: subcell X is W x H um, off the 8 x 8 um grid`.
+  Nothing else reports it -- DRC and LVS are both happy with a ragged
+  cell -- so read the build log for `grid:`.
+
+Without the key none of this runs, and a cell regenerates exactly as
+before (checked: REY_LDO, every `.mag` identical apart from the
+timestamp).
+
+What the grid cannot do for you:
+
+- **A pad fill is a device.** It is in the layout, so LVS wants it in
+  the hand schematic as `xfill_<stack>_<n>` with every pin on the
+  supply (the build log says how many: `grid: n_diff takes 1 more
+  fill(s) to reach the grid`), and the stack's
+  `match` has to claim that name or the fill lands in no subcell:
+  `match = r'^(xdiff[12]|xfill_n_diff_\d+)$'`. Leave either out and
+  LVS says "Netlists do not match" with two devices too many. See
+  "Dummies are supply devices" above.
+- **A column that takes no fills must be odd by itself.** Resistor
+  columns are `fill = False` -- there is no such thing as a supply
+  resistor in the schematic -- so a six-unit ladder is not padded, it
+  is an error, and the design splits it: REY_LDO's 6 + 3 ladder became
+  three columns of three, with the node between them a channel route.
+- **A block of the other well type in a row** keeps its own guard, and
+  LVS cannot tell you whether that guard reached its supply -- the
+  bodies meet through the substrate, and the taps publish no pins, so
+  `checkroutes` does not see it either. Trace it in metal (flatten the
+  `.mag`, join tap / li / via / metal, and ask which supply label each
+  tap rectangle is on) before believing the result.
+- **The cell's own box is not on the grid.** The rows are; the supply
+  ring and rails around them add what they add (REY_LDO: rows 72 um
+  wide, cell 72.96).
+
+One number is a square brick. A pair is `[x, y]`:
+`place = {"grid": [8, 4]}` keeps the 8 um column pitch and counts
+height in device rows. Then every count is on the grid with the short
+tap, no fills are added and nothing changes in the schematic -- at
+the price of rows whose blocks can differ by half a cap.
+
+Measured on REY_LDO (the one design built both ways):
+
+| | before | on the grid |
+| :--- | :--- | :--- |
+| blocks | 8, heights 8.8 .. 32 um | 9, every one a multiple of 8 |
+| fills added | -- | 2 transistors (one nmos, one pmos) |
+| cell | 72.96 x 67.86 um | 72.96 x 59.06 um, 13 % smaller |
+| DRC, LVS | clean, match | clean, match |
+
+Most of the 13 % is the floorplan the grid made possible, not the
+short tap: with every resistor column the same 16 x 16 um box, one of
+them could move to the other row and both rows came out 72 um wide.
+With the floorplan unchanged the same cell was 88.96 x 59.06 um, 6 %
+LARGER. The grid buys interchangeable boxes; it is the re-tiling that
+buys area.
+
 ### Trunks come from pins, never from coordinates
 
 `trunkx` is the resolved form the tools emit; a design never writes
@@ -559,6 +642,10 @@ Facts that are not obvious from the signatures:
 - `mirror()` is for matched pairs: mirror the right half, then abut it
   against the left half. The seam then has mirror symmetric edge
   geometry, which is allowed to abut where two identical columns are not.
+- `addTaps(short=True)` takes the 2.0 um tap of the brick grid
+  (`...CTAPBOTS/TOPS`) and `padToGrid(grid)` adds the fills that bring a
+  tapped column to the next grid line; both are what
+  `place = {"grid": 8}` calls, see "The brick grid".
 - Dummies are created by `fillDummyTransistors` as `xfill_<stack>_<n>`
   physical instances of the column's base device. They are not in the
   netlist and get an M1 strap from `routeDummyDevices`.

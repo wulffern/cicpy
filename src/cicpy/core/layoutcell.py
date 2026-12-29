@@ -129,6 +129,8 @@ class LayoutCell(Cell):
         self.noPowerRoute = False
         #- let a cell share a row with the cell below, see _shareRow
         self.overlapCells = False
+        #- {instance name: angle}, for place()
+        self.placeAngles = {}
         self.useHalfHeight = False
         self.graph = None
         self._placeHorizontal = False
@@ -1509,6 +1511,10 @@ class LayoutCell(Cell):
                     return True
         return False
 
+    def getPlaceOrder(self):
+        "The instances in the order place() takes them, group by group."
+        return self.ckt.orderInstancesByGroup()
+
     def _shareRow(self, below, inst):
         """Move `inst` down so that its lowest diffusion lies on the
         highest of the cell below, if they are the same nets all the way
@@ -1589,7 +1595,7 @@ class LayoutCell(Cell):
         if Route.compat == "ciccreator":
             _insts = list(self.ckt.instances)
         else:
-            _insts = self.ckt.orderInstancesByGroup()
+            _insts = self.getPlaceOrder()
         for inst in _insts:
 
             name = inst.name
@@ -1670,6 +1676,9 @@ class LayoutCell(Cell):
                     linst.setAngle("MY")
                 elif a == "MX":
                     linst.setAngle("MX")
+
+            if name in self.placeAngles:
+                linst.setAngle(self.placeAngles[name])
 
             if self.alternateGroup and mirror_y:
                 linst.setAngle("MY")

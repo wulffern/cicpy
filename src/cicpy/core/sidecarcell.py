@@ -159,6 +159,11 @@ class SidecarPycell:
         layout.place_xspace = [p.get("xspace", 0)]
         layout.place_yspace = [p.get("yspace", 0)]
         layout.place_groupbreak = [p.get("groupbreak", 10)]
+        #- a cell that declares no stacks is placed by the group names of
+        #- its instances: a column per group, from the bottom in the order
+        #- of the numbers
+        layout.alternateGroup = bool(p.get("mirror", False))
+        layout.overlapCells = bool(p.get("overlap", False))
 
     def _placeStacks(self, layout):
         """The device columns: built, filled, tapped, abutted.
@@ -832,7 +837,11 @@ class HierPycell:
         built this run rather than last run's files. What a part
         BECOMES is here, because that is the recipe's business.
         """
+        if self.spec.get("dissolve"):
+            from .hierarchy import dissolve
+            dissolve(self.ckt, self.spec["dissolve"])
         specs = [{"name": e["name"], "match": e.get("match", ""),
+                  "cell": e.get("cell", ""),
                   "type": e.get("type", "stack")}
                  for e in self.spec.get("subcells", [])]
         #- the router's paste-ready blocks belong in THIS cell's file,
@@ -843,6 +852,8 @@ class HierPycell:
                                    self.name + ".routes.py"))
         except OSError:
             pass
+        if not specs:
+            return
         dirs = {}
 
         def build(entry, ckt):
@@ -864,6 +875,9 @@ class HierPycell:
         built = self.parent.buildSubcells(self, specs, build)
         #- what this run built, for the step that writes their views
         self.subcells_built = [e["name"] for e in built]
+        for e in built:
+            cell = self.parent.cells[e["name"]]
+            self.subcells_built += getattr(cell, "subcells_built", [])
 
     def _portDirections(self, plan):
         """{subcell: {net: (dx, dy)}} -- which way each port faces.
@@ -965,6 +979,8 @@ class HierPycell:
     def _buildSubcell(self, entry, ckt):
         name = entry["name"]
         design = self.parent
+        if entry.get("cell"):
+            return self._buildBlock(name, ckt)
         #- AN ORDINARY SIDECAR CELL, from a spec rather than from a
         #- class. There is no separate kind of object for a piece:
         #- what made one look special -- its spec is derived, its
@@ -996,6 +1012,31 @@ class HierPycell:
         #- is asserted rather than assumed.
         self._amendSubcellNetlist(cell, entry)
 
+        return cell
+
+    def _buildBlock(self, name, ckt):
+        """A piece with a sidecar of its own, <name>.py. It is built here,
+        from this cell's netlist, but is otherwise a cell like any other."""
+        from cicpy.sidecar import load_sidecar_class
+        dirname = getattr(self, "dirname", "")
+        cls = load_sidecar_class(dirname, name)
+        if cls is None:
+            raise ValueError(f"{self.name}: no sidecar {name}.py for the "
+                             f"block {name}")
+        cell = cls()
+        cell.name = name
+        cell.ckt = cell.subckt = ckt
+        cell.parent = self.parent
+        cell.design = getattr(self, "design", None) or self.parent
+        cell.dirname = dirname
+        cell.libpath = getattr(self, "libpath", "")
+        cell.strict_route = getattr(self, "strict_route", False)
+        self.log.info(f"{self.name}: building the block {name}")
+        cell.layout(cell, cell.data)
+        #- its box is all of it, as when a finished cell is read back
+        cell.setBoundaryIgnoreRouting(False)
+        cell.updateBoundingRect()
+        cell.translate(-cell.x1, -cell.y1)
         return cell
 
     @staticmethod

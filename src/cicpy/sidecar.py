@@ -106,7 +106,7 @@ _counter = itertools.count()
 #- part of a wires block that carried no geometry to begin with -- this
 #- net is not for the maze router to draw -- and it keeps working the
 #- same way, without a key, because there is nothing in it to go stale.
-_SUBCELL_KEYS = ("match", "group", "channel", "order", "fill", "xspace",
+_SUBCELL_KEYS = ("match", "cell", "group", "channel", "order", "fill", "xspace",
                  "wires", "wires_key",
                  "paths", "mazes", "paths_only", "blocked")
 def _user_bases(cls):
@@ -152,6 +152,18 @@ class Stack(StackGroup):
         cls._sidecar_index = next(_counter)
 
 
+class Block(Stack):
+    """A subcell with a sidecar of its own.
+
+    `cell` is its name, and <cell>.py beside the parent's file its
+    sidecar. `groups` names the groups of instances it is made of: the
+    group of `xdiva3` is `xdiva`.
+    """
+    type = "block"
+    cell = ""
+    groups = ()
+
+
 class DiffPair(Stack):
     type = "diffpair"
 
@@ -193,6 +205,9 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
     """
     rows = []
     supplies = []
+    #- instances of the schematic to open, so that what is inside them can
+    #- be placed anywhere in this cell
+    dissolve = ()
     #- between the rows, `10 * PITCH`; None is a number of the
     #- technology's routing tracks, see sidecarcell.default_channel
     channel = None
@@ -246,7 +261,52 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
         if self.subcells:
             HierPycell.placeHier(self)
         else:
-            LayoutCell.place(self)
+            #- to share a row, two cells must have the same nets there
+            self.parent.with_nets = self.overlapCells
+            try:
+                if self._place.get("flip"):
+                    self._orient(self._place["flip"])
+                LayoutCell.place(self)
+            finally:
+                self.parent.with_nets = False
+
+    def getPlaceOrder(self):
+        """By group, and in a group by number: x2 before x10."""
+        return sorted(self.ckt.instances, key=lambda i: (
+            i.groupName, self._naturalInstanceNameKey(i.name)))
+
+    def _orient(self, cells):
+        """Stand cells on their head where that lets more neighbours share
+        a row: those whose cell name matches the regex `cells`. Only in
+        the columns that are not mirrored."""
+        import itertools as it
+        groups = [list(g) for _, g in it.groupby(self.getPlaceOrder(),
+                                                 key=lambda i: i.groupName)]
+        turns = lambda i: ("", "MX") if re.search(cells, i.subcktName) else ("",)
+        for col in groups[::2] if self.alternateGroup else groups:
+            best = {t: (0, [t]) for t in turns(col[0])}
+            for a, b in zip(col, col[1:]):
+                new = {}
+                for turn in turns(b):
+                    new[turn] = max(
+                        ((n + self._couldShare(a, was, b, turn), way + [turn])
+                         for was, (n, way) in best.items()),
+                        key=lambda t: (t[0], -t[1].count("MX")))
+                best = new
+            way = max(best.values(), key=lambda t: (t[0], -t[1].count("MX")))[1]
+            self.placeAngles.update(
+                {i.name: a for i, a in zip(col, way) if a})
+
+    def _couldShare(self, a, angle_a, b, angle_b):
+        trial = LayoutCell()
+        trial.name, trial.parent = self.name, self.parent
+        below = trial.addInstance(a, 0, 0)
+        below.setAngle(angle_a)
+        inst = trial.addInstance(b, 0, int(below.y2))
+        inst.setAngle(angle_b)
+        y = inst.y1
+        trial._shareRow(below, inst)
+        return inst.y1 < y
 
     def route(self):
         if self.subcells:
@@ -276,6 +336,10 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
         for c in cells:
             entry = {"name": c.__name__, "type": c.type, "cls": c}
             entry.update(_attrs(c, _SUBCELL_KEYS))
+            if issubclass(c, Block):
+                from cicpy.core.hierarchy import group_match
+                entry["match"] = group_match(c.groups)
+                entry.setdefault("cell", c.__name__)
             #- A DECLARATION THAT CANNOT CLAIM ANYTHING IS DROPPED, not
             #- warned about and kept. `plan_from_netlist` reads
             #- `s["match"]` and compiles it, so a subcell with none is
@@ -296,6 +360,8 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
             _warn_absolute_wires(f"{cls.__name__}.{c.__name__}", entry)
             subcells.append(entry)
         spec["subcells"] = subcells
+        if cls.dissolve:
+            spec["dissolve"] = list(cls.dissolve)
         if cls.rows:
             spec["rows"] = [[_name(n) for n in row] for row in cls.rows]
         if cls.supplies:

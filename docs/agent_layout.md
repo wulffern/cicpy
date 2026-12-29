@@ -861,6 +861,34 @@ does not overlap a cell that breaks it.
 In a sidecar, `xspace = "share"` stands a finished subcell on the guard
 ring of the one before it.
 
+A sidecar that declares no stacks is placed by the group names of its
+instances. The group is the part of the name before the number, so
+`xdiva0`, `xdiva1` ... make a column, from the bottom, and `xdivb0` ...
+the next one. `place` takes three keys for logic: `mirror` turns every
+second column, so that two share a guard ring, `overlap` is
+`overlapCells`, and `flip` is a regex of the cells that may stand on their
+head where that lets two more share a row. The rails and the nets are
+drawn in `afterRoute`, with `addColumnRails` and `addNetRoute`.
+
+### A layout that is not divided as the schematic is
+
+`dissolve` opens blocks of the schematic, and a `Block` takes the groups
+it names, whichever schematic they are in, and has a sidecar of its own:
+
+```python
+class TOP(SidecarCell):
+    dissolve = ("xosc", "xdivn")          # instances in TOP's schematic
+
+    class blk_div(Block):
+        cell = "TOP_DIV"                  # its sidecar is TOP_DIV.py
+        groups = ["xdiva", "xdivb"]
+```
+
+A device keeps its instance name. A net does too, unless two of the
+opened blocks have one with the same name: then the block's instance name
+goes in front, `xosc_CKN`. LVS compares the top with the schematic as it
+is, and cicpy writes a schematic for each block.
+
 The smallest contact and via come from `minwidth`, `minspace` and
 `<cut>minenclosure`/`<cut>minencOpposite` where the technology has
 them, and from the usual rules where it has not.

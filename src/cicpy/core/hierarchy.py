@@ -32,6 +32,56 @@ import re
 log = logging.getLogger("Hierarchy")
 
 
+def dissolve(ckt, names):
+    """Open the instances `names` of `ckt`: what is inside them becomes
+    instances of `ckt` itself.
+
+    For a layout that is not divided as the schematic is. A device keeps
+    its instance name, since the group in that name says where it is
+    placed, so two devices of the opened blocks may not have the same. A
+    net keeps its name too, unless there are more with that name: then
+    the name of its block goes in front.
+    """
+    import copy
+    from collections import Counter
+    parser = getattr(ckt, "parser", None)
+
+    def inside(sub):
+        return {n for i in sub.instances for n in i.nodes} - set(sub.nodes)
+    count = Counter(set(ckt.nodes) | {n for i in ckt.instances for n in i.nodes})
+    for name in names:
+        inst = ckt.getInstance(name)
+        if inst is not None and inst.subcktName in parser:
+            count.update(inside(parser[inst.subcktName]))
+    for name in names:
+        inst = ckt.getInstance(name)
+        if inst is None:
+            raise ValueError(f"{ckt.name}: no instance {name} to dissolve")
+        sub = parser[inst.subcktName] if inst.subcktName in parser else None
+        if sub is None or not sub.instances:
+            raise ValueError(f"{ckt.name}: {name} ({inst.subcktName}) has "
+                             f"no netlist to dissolve it into")
+        outer = dict(zip(sub.nodes, inst.nodes))
+        outer.update({n: f"{name}_{n}" if count[n] > 1 else n
+                      for n in inside(sub)})
+        ckt.instances.remove(inst)
+        for child in sub.instances:
+            if any(i.name == child.name for i in ckt.instances):
+                raise ValueError(f"{ckt.name}: {name} holds an instance "
+                                 f"{child.name}, and there is one already")
+            c = copy.copy(child)
+            c.nodes = [outer[n] for n in child.nodes]
+            c.parent = ckt
+            ckt.instances.append(c)
+        _reindex(ckt)
+
+
+def group_match(groups):
+    """The regex that claims every instance of the given groups: the part
+    of an instance name before its number."""
+    return "^(?:" + "|".join(re.escape(g) for g in groups) + r")(?=[\d<]|$)"
+
+
 def plan_from_netlist(ckt, specs, parent_name=None):
     """[{name, stack, instances, ports, internal, type}] from a netlist.
 
@@ -84,13 +134,13 @@ def plan_from_netlist(ckt, specs, parent_name=None):
         ports = sorted(n for n in nets
                        if len(touch.get(n, ())) > 1 or n in parent_ports)
         internal = sorted(n for n in nets if n not in ports)
-        name = f"{parent}_{s['name']}".upper()
+        name = s.get("cell") or f"{parent}_{s['name']}".upper()
         #- A GENERATED NAME MAY NOT BE A CELL THAT EXISTS. The subcell is
         #- written as <name>.mag/.sch/.sym, so a stack `ctrl` in REY_PLL
         #- became REY_PLL_CTRL -- the block it was wrapping -- and every
         #- block's views were overwritten with the wrapper's stub.
         taken = _existing_cells(ckt, insts)
-        if name in taken:
+        if name in taken and not s.get("cell"):
             raise ValueError(
                 f"{parent}: stack '{s['name']}' would be written as "
                 f"{name}, which is a cell this design already uses; "
@@ -98,6 +148,7 @@ def plan_from_netlist(ckt, specs, parent_name=None):
         out.append({
             "name": name,
             "stack": s["name"],
+            "cell": s.get("cell", ""),
             "type": s.get("type", "stack"),
             "instances": sorted(getattr(i, "name", "") for i in mine),
             "ports": ports,

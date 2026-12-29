@@ -63,6 +63,11 @@ class MagicDesign(cic.Design):
         self.techlib = techlib
         self.log = logging.getLogger("MagicDesign")
         self.primitive_cache_dir = ""
+        #- while True, a cell of a compiled library comes from the
+        #- library's .cic: a .mag does not say which net a pin of an
+        #- instance inside it is on, and cells that share a row need that
+        self.with_nets = False
+        self._compiled = {}
 
     def scanLibraryPath(self,libdir):
         files = glob.glob(libdir + "**/*mag")
@@ -88,6 +93,24 @@ class MagicDesign(cic.Design):
         self.add(cell)
         return cell
 
+    def libraryCell(self, name):
+        """`name` from the .cic beside the library it is in, or None."""
+        mag = self.maglib.get(name)
+        if mag is None:
+            return None
+        lib = mag.dirname
+        if lib not in self._compiled:
+            design = cic.Design()
+            #- beside the library itself, not the link to it
+            path = os.path.realpath(lib) + ".cic"
+            if os.path.exists(path):
+                design.fromJsonFilesWithDependencies(path)
+            self._compiled[lib] = design
+        cell = self._compiled[lib].cells.get(name)
+        if cell is not None:
+            cell.libpath = getattr(mag.getLayoutCell(), "libpath", "")
+        return cell
+
     def getLayoutCell(self,subcktName):
         """The cell to instantiate for this subckt name.
 
@@ -103,6 +126,10 @@ class MagicDesign(cic.Design):
         before the run started, which is why the hierarchical build had
         to be two commands.
         """
+        if self.with_nets:
+            cell = self.libraryCell(subcktName)
+            if cell is not None:
+                return cell
         cell = self.cells.get(subcktName)
         if cell is not None:
             if subcktName in self.maglib:

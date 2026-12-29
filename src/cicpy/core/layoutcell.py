@@ -1481,6 +1481,34 @@ class LayoutCell(Cell):
             else:
                 yield [p for p in inst.children if p.isPort() and p.childName == "G"]
 
+    def _tooClose(self, a, b):
+        """True when metal of instance `a` is nearer to metal of `b` than
+        the smallest spacing without touching it."""
+        from .columns import gap, rule
+
+        def metal(inst):
+            out = []
+            for r in inst.layoutcell.flatMetal():
+                if not r.layer.startswith("PO"):
+                    r = r.getCopy()
+                    inst._transformRect(r)
+                    out.append(r)
+            return out
+        above = [r for r in metal(a) if r.y2 > b.y1 - rule(r.layer, "space")]
+        for q in metal(b):
+            if q.y1 > a.y2 + rule(q.layer, "space"):
+                continue
+            near = [r for r in above if r.layer == q.layer
+                    and gap(r, q) < rule(q.layer, "minspace", "space")]
+            #- close, and joined by nothing that touches both
+            if near and all(gap(r, q) > 0 for r in near):
+                return True
+            for r in near:
+                if gap(r, q) > 0 and not any(gap(m, q) <= 0 and gap(m, r) <= 0
+                                             for m in near if m is not r):
+                    return True
+        return False
+
     def _shareRow(self, below, inst):
         """Move `inst` down so that its lowest diffusion lies on the
         highest of the cell below, if they are the same nets all the way
@@ -1506,7 +1534,13 @@ class LayoutCell(Cell):
                                      f"routes at its {side} edge and shares no row there: "
                                      + ", ".join(sorted({m.layer for m in bad})))
                     return
+            y0 = inst.y1
             inst.moveTo(inst.x1, inst.y1 - (yb - ya))
+            if self._tooClose(below, inst):
+                inst.moveTo(inst.x1, y0)
+                self.log.info(f"_shareRow: {inst.instanceName} and {below.instanceName} "
+                              "have wires too close to each other to share a row")
+                return
             self.log.info(f"_shareRow: {inst.instanceName} shares a row with {below.instanceName}")
 
     def place(self):

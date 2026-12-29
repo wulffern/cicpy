@@ -1088,6 +1088,11 @@ class Route(Cell):
                 #- the route's box leftward; the writer swaps at the
                 #- end (Rect::toJson), and so does ours
                 r.x1, r.x2 = r1.x1, r2.x2
+            elif r2.x2 < r1.x1:
+                #- to the left: over both ends, as a wire to the right is.
+                #- From edge to edge it missed a via pad that is narrower
+                #- than its cut cell
+                r.x1, r.x2 = r2.x1, r1.x2
             return r, center
 
         if len(self.startRects) == len(self.stopRects):

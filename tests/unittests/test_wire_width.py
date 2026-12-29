@@ -38,6 +38,20 @@ class WireWidth(unittest.TestCase):
         self.assertEqual(len(wires), 1)
         return (wires[0].y2 - wires[0].y1) / w
 
+    def test_a_wire_to_the_left_covers_both_pins(self):
+        from cicpy.core.rect import Rect
+        from cicpy.core.route import Route
+        Route.compat = "cicpy"
+        w = self.rules.get("M1", "width")
+        a = Rect("M1", 0, 0, 4 * w, 3 * w)
+        b = Rect("M1", 20 * w, 0, 4 * w, 3 * w)
+        for start, stop in ((a, b), (b, a)):
+            r = Route("A", "M1", [start], [stop], "", "-")
+            r.route()
+            wire = max((c for c in r.children if c.isRect()),
+                       key=lambda c: c.x2 - c.x1)
+            self.assertEqual((wire.x1, wire.x2), (0, 24 * w))
+
     def test_the_pins_width(self):
         for compat in ("cicpy", "ciccreator"):
             self.assertEqual(self._height("", compat), 3)

@@ -110,6 +110,15 @@ def readJsonChildren(parent, o):
 
 
 
+class _PortRect:
+    "a rect that answers like a port"
+    def __init__(self, r):
+        self.r = r
+
+    def get(self, layer=None):
+        return self.r.getCopy() if layer in (None, self.r.layer) else None
+
+
 class LayoutCell(Cell):
 
     def __init__(self):
@@ -118,6 +127,8 @@ class LayoutCell(Cell):
         self.altenateGroup = False
         self.alternateGroup = False
         self.noPowerRoute = False
+        #- let a cell share a row with the cell below, see _shareRow
+        self.overlapCells = False
         self.useHalfHeight = False
         self.graph = None
         self._placeHorizontal = False
@@ -1368,6 +1379,136 @@ class LayoutCell(Cell):
     def getDummyTopInst(self,subcktName):
         return self.getDummyInst(subcktName,"CTAPTOP")
 
+    def _diffusionRows(self):
+        """Every source and drain below this cell as (rect, net), in
+        this cell's frame. A net inside a subcell gets a name of its own."""
+        layer = self._pinLayer()
+        out = []
+        for inst in self.children:
+            if not inst.isInstance() or inst.isCut():
+                continue
+            out += self._rowsOf(inst, layer)
+        return out
+
+    @staticmethod
+    def _rowsOf(inst, layer):
+        ports = [p for p in inst.children if p.isPort()]
+        names = {p.childName: p.name for p in ports}
+        sub = getattr(inst, "layoutcell", None)
+        if sub is None:
+            return []
+        if any(c.isInstance() and not c.isCut() for c in sub.children):
+            out = []
+            for r, net in sub._diffusionRows():
+                r = r.getCopy()
+                inst._transformRect(r)
+                out.append((r, names.get(net, f"{inst.instanceName}/{net}")))
+            return out
+        return [(p.get(layer), p.name) for p in ports if p.childName in ("S", "D")]
+
+    def edgeRoutes(self, side):
+        """The routes that would be in the way of a cell sharing the last
+        row on `side`, "low" or "high".
+
+        From the outermost gate to the dummy poly the two cells lie on
+        top of each other. There a cell may have the net of its last row
+        only: the nmos net left of the middle, the pmos net right of it,
+        or one net all the way across. Nothing may go past that row.
+        """
+        from .columns import gap, rule
+        layer = self._pinLayer()
+        rows = self._diffusionRows()
+        gates = [p.get("PO") for c in self._devices() for p in c]
+        gates = [g for g in gates if g is not None]
+        if not rows or not gates:
+            return []
+        sign = 1 if side == "high" else -1
+        out = lambda r: r.y2 if sign > 0 else -r.y1       # how far out
+        inn = lambda r: r.y1 if sign > 0 else -r.y2
+        last = max(out(r) for r, _ in rows)
+        edge = [r for r, _ in rows if out(r) == last]
+        gate = max(out(g) for g in gates)
+        #- a gate contact sticks out from its gate by this much
+        pad = rule("CO", "minwidth", "width") + 2 * rule("PO", "COenclosure")
+        zone = gate + pad - min(g.height() for g in gates)
+        mid = self.trackX(0)
+        metal = [m for m in self.flatMetal() if not m.layer.startswith("PO")]
+        ring = lambda m: m.x2 < min(r.x1 for r, _ in rows) or m.x1 > max(r.x2 for r, _ in rows)
+        metal = [m for m in metal if out(m) > zone and not ring(m)]
+        left = [r for r in edge if r.centerX() < mid]
+        right = [r for r in edge if r.centerX() > mid]
+
+        def connected(seed):
+            got, grow, left_ = [], list(seed), list(metal)
+            while grow:
+                r = grow.pop()
+                mine = [m for m in left_ if gap(m, r) <= 0]
+                left_ = [m for m in left_ if gap(m, r) > 0]
+                got += mine
+                grow += mine
+            return got
+        l, r = connected(left), connected(right)
+        both = {id(m) for m in l} & {id(m) for m in r}
+        #- one net across: the row's own wire joins the two sides
+        across = any(id(m) in both and m.x1 <= min(q.x1 for q in left)
+                     and m.x2 >= max(q.x2 for q in right) for m in l)
+        half = rule(layer, "minspace", "space") // 2
+        ok = set()
+        if across:
+            ok = both
+        else:
+            ok = ({id(m) for m in l if m.x2 <= mid - half}
+                  | {id(m) for m in r if m.x1 >= mid + half})
+        return [m for m in metal if out(m) > last or id(m) not in ok]
+
+    def _devices(self):
+        """The ports of every transistor below this cell, in this frame."""
+        for inst in self.children:
+            if not inst.isInstance() or inst.isCut():
+                continue
+            sub = getattr(inst, "layoutcell", None)
+            if sub is None:
+                continue
+            if any(c.isInstance() and not c.isCut() for c in sub.children):
+                for ports in sub._devices():
+                    moved = []
+                    for p in ports:
+                        q = p.get("PO")
+                        if q is not None:
+                            inst._transformRect(q)
+                            moved.append(_PortRect(q))
+                    yield moved
+            else:
+                yield [p for p in inst.children if p.isPort() and p.childName == "G"]
+
+    def _shareRow(self, below, inst):
+        """Move `inst` down so that its lowest diffusion lies on the
+        highest of the cell below, if they are the same nets all the way
+        across. The dummy poly of each cell then lies on a gate of the
+        other, as it does between two transistors of one cell."""
+        layer = self._pinLayer()
+
+        def edge(i, pick):
+            rows = self._rowsOf(i, layer)
+            if not rows:
+                return None, None
+            y = pick(r.y1 for r, _ in rows)
+            return y, {(r.x1, r.x2, net) for r, net in rows if r.y1 == y}
+        ya, a = edge(below, max)
+        yb, b = edge(inst, min)
+        if a and a == b:
+            for i, side in ((below, "high"), (inst, "low")):
+                if getattr(i, "angle", "") == "MX":
+                    side = "low" if side == "high" else "high"
+                bad = i.layoutcell.edgeRoutes(side)
+                if bad:
+                    self.log.warning(f"_shareRow: {i.instanceName} ({i.layoutcell.name}) has "
+                                     f"routes at its {side} edge and shares no row there: "
+                                     + ", ".join(sorted({m.layer for m in bad})))
+                    return
+            inst.moveTo(inst.x1, inst.y1 - (yb - ya))
+            self.log.info(f"_shareRow: {inst.instanceName} shares a row with {below.instanceName}")
+
     def place(self):
 
         um = 10000
@@ -1498,6 +1639,9 @@ class LayoutCell(Cell):
 
             if self.alternateGroup and mirror_y:
                 linst.setAngle("MY")
+
+            if self.overlapCells and prevcell is not None and not startGroup:
+                self._shareRow(prevcell, linst)
 
             #- the reference tracks the LAST instance's right edge, not
             #- the widest: a group ending in a narrow cell starts the
@@ -2121,6 +2265,530 @@ class LayoutCell(Cell):
         if made == 0:
             self.log.warning(f"addPowerGuardConnection: nothing connected on {name}")
 
+    def addGuardTie(self, net:str, includeInstances:str="", options:str=""):
+        """Tie every source and drain on `net` to its own guard ring.
+
+        The short name for addPowerGuardConnection, and all that a cell
+        needs for its supply: addGuardTie("AVSS").
+        """
+        return self.addPowerGuardConnection(
+            net, includeInstances=includeInstances,
+            terminals=("S", "D"), options=options)
+
+    def trackX(self, track):
+        """The x of a vertical track, counted from the middle of the cell."""
+        rules = Rules.getInstance()
+        insts = [c for c in self.children if c.isInstance() and not c.isCut()]
+        mid = (min(i.x1 for i in insts) + max(i.x2 for i in insts)) / 2
+        return int(mid + float(track) * rules.get("ROUTE", "track"))
+
+    def addGateContact(self, path:str, track:float=0, side:str="low", name:str=""):
+        """Two contacts on the gates `path` finds, on a track.
+
+        `side` is where the pad sticks out from the gate, "low" or
+        "high"; the other edge is flush. `name` names the metal pad, so
+        that a route or a port can ask for it.
+        """
+        from .columns import gateContact
+        x = self.trackX(track)
+        pads = []
+        for inst in [c for c in self.children if c.isInstance() and not c.isCut()]:
+            m = re.match(r"^(.*):(\w+)$", path)
+            if not m or not re.search("^(" + m.group(1) + ")$", inst.instanceName or ""):
+                continue
+            port = next((q for q in inst.children if q.isPort()
+                         and q.childName == m.group(2)), None)
+            gate = port.get("PO") if port is not None else None
+            if gate is None:
+                continue
+            rects = gateContact(gate, x, side)
+            for r in rects:
+                r.net = port.name
+                self.add(r)
+            pads.append(rects[-1])
+            self._gate_pads = getattr(self, "_gate_pads", {})
+            self._gate_pads.setdefault(port.name, []).append(rects[-1])
+        if not pads:
+            self.log.error(f"addGateContact: no gate on {path}")
+        elif name:
+            self.named_rects[name] = pads[0]
+        return pads
+
+    def addRowRoute(self, net:str, row:str, start:float, stop:float, name:str=""):
+        """A thin horizontal wire in the row of the pin `row`, between two
+        tracks, for a net that has to change side. It is centred in the
+        row and has the smallest width, so that it passes between gate
+        contacts. `name` names it for addTrackRoute."""
+        from .columns import rule
+        layer = self._pinLayer()
+        pin = next((r for r in self.findAllRectangles(row, layer) if r), None)
+        if pin is None:
+            self.log.error(f"addRowRoute: no pin {row}")
+            return None
+        w, half = rule(layer, "thinwidth", "width"), rule(layer, "width") // 2
+        x1, x2 = sorted((self.trackX(start), self.trackX(stop)))
+        r = Rect(layer, x1 - half, int(pin.centerY() - w // 2), x2 - x1 + 2 * half, w)
+        r.net = net
+        self.add(r)
+        if name:
+            self.named_rects[name] = r
+        return r
+
+    def addTrackRoute(self, regex:str, track:float=0, options:str="",
+                      includeInstances:str=""):
+        """One straight vertical wire on a track, with a straight
+        horizontal wire from each pin on the net to it.
+
+        Between two pins the wire stays on the pin layer where the way
+        is clear, and goes one layer up where it has to cross another
+        wire. The two cuts of a via sit side by side inside the wire.
+        Where there is no room for that they sit on top of each other,
+        and the pad grows to the side that is clear; "low" or "high" in
+        `options` asks for it. "poly" joins the gates of the net in poly.
+        "up" goes one layer up all the way, to leave the pin layer free
+        for a pin that has to get out.
+        """
+        from .columns import viaPad, flatVia, rule, gap
+        x = self.trackX(track)
+        for net in [n for n in self.nodeGraphList if re.search(regex, n)]:
+            if ":" in includeInstances or (includeInstances and any(
+                    re.fullmatch(includeInstances, n) for n in self.named_rects)):
+                #- pins named one by one, "MN1:D|GN": a terminal of an
+                #- instance or a named contact
+                pins = [q.get() for i in self.children
+                        if i.isInstance() and not i.isCut()
+                        for q in i.children if q.isPort() and q.name == net
+                        and re.fullmatch(includeInstances, f"{i.instanceName}:{q.childName}")]
+                pins += [q for n, q in self.named_rects.items()
+                         if re.fullmatch(includeInstances, n)]
+            else:
+                pins = self.getNodeAccessRects(net, self._pinLayer(),
+                                               includeInstances=includeInstances)
+            if re.search("poly", options):
+                gates = [r for r in pins if r.layer == "PO"]
+                if len(gates) > 1:
+                    w = rule("PO", "width")
+                    lo, hi = min(r.y1 for r in gates), max(r.y2 for r in gates)
+                    r = Rect("PO", x - w // 2, lo, w, hi - lo)
+                    r.net = net
+                    self.add(r)
+                continue
+            layer = self._pinLayer()
+            pins = [r for r in pins if r.layer == layer]
+            #- the guard ring runs the height of the cell. It is no pin
+            #- for a straight wire: addGuardTie connects it
+            ring = [q.get(layer) for i in self.children
+                    if i.isInstance() and not i.isCut()
+                    for q in i.children if q.isPort() and q.childName == "B"]
+            ring = {(q.x1, q.y1, q.x2, q.y2) for q in ring
+                    if q is not None and q.isVertical()}
+            pins = [r for r in pins if (r.x1, r.y1, r.x2, r.y2) not in ring]
+            if not includeInstances:
+                pins += getattr(self, "_gate_pads", {}).get(net, [])
+            #- pins at one height share one wire
+            rows = {}
+            for r in pins:
+                k = (r.y1, r.y2)
+                q = rows.get(k, (r.x1, r.x2))
+                rows[k] = (min(r.x1, q[0], x), max(r.x2, q[1], x))
+            wires = [Rect(layer, a, y1, b - a, y2 - y1)
+                     for (y1, y2), (a, b) in sorted(rows.items())]
+            if len(wires) < 2:
+                self.log.error(f"addTrackRoute: {len(wires)} pins on {net}")
+                continue
+            need = rule(layer, "minspace", "space")
+
+            def drawn(cell):
+                for m in cell.children:
+                    if m.isRect() and getattr(m, "net", "") == net:
+                        yield (m.layer, m.x1, m.y1, m.x2, m.y2)
+                    elif m.isRoute():
+                        yield from drawn(m)
+            ours = set(drawn(self))
+            #- all other metal: not our own wires, and nothing that is
+            #- connected to one of our pins
+            metal = [m for m in self.flatMetal() if m.layer == layer
+                     and (m.layer, m.x1, m.y1, m.x2, m.y2) not in ours]
+            grow = list(pins)
+            while grow:
+                r = grow.pop()
+                mine = [m for m in metal if gap(m, r) <= 0]
+                metal = [m for m in metal if gap(m, r) > 0]
+                grow += mine
+            clear = lambda r: sum(1 for m in metal if gap(r, m) < need)
+            shapes = list(wires)
+            for w in wires:
+                if clear(w):
+                    self.log.warning(f"addTrackRoute: {net} at y={w.y1} is blocked on {layer}")
+            pw = rule(layer, "width")
+            up = []                        # for each gap: one layer up?
+            for a, b in zip(wires, wires[1:]):
+                v = Rect(layer, x - pw // 2, a.y1, pw, b.y2 - a.y1)
+                over = clear(v) > 0 or "up" in options.split(",")
+                up.append(over)
+                if not over:
+                    shapes.append(v)
+            tops = {}
+            m = re.search(r"(low|high)", options)
+            for k, w in enumerate(wires):
+                if not ((k > 0 and up[k - 1]) or (k < len(up) and up[k])):
+                    continue
+                tries = [flatVia(layer, x, w)] if not m else []
+                tries += [viaPad(layer, x, w, sd, tall) for tall in (False, True)
+                          for sd in ([m.group(1)] if m else ["middle", "low", "high"])]
+                best = min(((clear(t[1]), k) for k, t in enumerate(tries)))
+                if best[0]:
+                    self.log.warning(f"addTrackRoute: no room for the via on {net} "
+                                     f"at y={w.y1} track {track}")
+                rects, _, tops[k] = tries[best[1]]
+                shapes += rects
+            for k, over in enumerate(up):
+                if over:
+                    a, b, l = tops[k], tops[k + 1], tops[k].layer
+                    w = rule(l, "width")
+                    lo, hi = min(a.y1, b.y1), max(a.y2, b.y2)
+                    shapes.append(Rect(l, x - w // 2, lo, w, hi - lo))
+            for r in shapes:
+                r.net = net
+                self.add(r)
+
+    TRACKS = (0, -1, 1, -2, 2)        # of a column, the middle first
+    #- a trunk also has the room over the transistors and the rings
+    TRUNKS = TRACKS + (-3, 3, -4, 4, -5, 5)
+    #- and a via stack may stand between two tracks
+    STACKS = TRACKS + (-0.5, 0.5, -1.5, 1.5)
+
+    def _column(self, inst):
+        """(middle, direction) of the column `inst` stands in: a
+        mirrored cell counts its tracks from the other side."""
+        return ((inst.x1 + inst.x2) / 2,
+                -1 if getattr(inst, "angle", "") == "MY" else 1)
+
+    def addNetRoute(self, regex:str, options:str="", instances:str=""):
+        """Connect a net between cells on their tracks, by itself.
+
+        The first of these that is clear of all other metal is drawn:
+        a straight wire on the pin layer, one on the layer above, and
+        at last a trunk two layers higher, with a horizontal wire on
+        the layer between from the place where each pin has room for
+        its vias. Among equals the one with the least wire wins.
+
+        `options`: "top" or "bottom" carries the net to that edge of
+        the cell and puts its port there; "track=<n>" fixes the track
+        of the trunk, "column=<instance>" its column; "trunk" goes
+        straight to the trunk. `instances` limits the pins: "XA1|XB2"
+        or "XA1:D|XA1:QN".
+        """
+        from .columns import viaPad, flatVia, rule, gap
+        pin, up1 = self._pinLayer(), None
+        stack = self._metalStack()
+        i0 = stack.index(pin)
+        L1, L2, L3, L4 = stack[i0:i0 + 4]
+        pitch = Rules.getInstance().get("ROUTE", "track")
+        for net in [n for n in self.nodeGraphList if re.search(regex, n)]:
+            pins = []
+            for i in self.children:
+                if not i.isInstance() or i.isCut():
+                    continue
+                for q in i.children:
+                    if not q.isPort() or q.name != net:
+                        continue
+                    if instances and not (re.fullmatch(instances, i.instanceName or "")
+                                          or re.fullmatch(instances, f"{i.instanceName}:{q.childName}")):
+                        continue
+                    r = q.get(L1)
+                    if r is not None and r.layer == L1 and not r.isVertical():
+                        pins.append((r, i))
+            edge = re.search(r"\b(top|bottom)\b", options)
+            if len(pins) + (1 if edge or re.search(r"\b(left|right)\b", options) else 0) < 2:
+                self.log.error(f"addNetRoute: {len(pins)} pins on {net}")
+                continue
+            metal = {l: [] for l in (L1, L2, L3, L4)}
+            #- what this net already has is no obstacle
+            ours = {(m.layer, m.x1, m.y1, m.x2, m.y2) for m in self.children
+                    if m.isRect() and getattr(m, "net", "") == net}
+            for m in self.flatMetal():
+                if m.layer in metal and (m.layer, m.x1, m.y1, m.x2, m.y2) not in ours:
+                    metal[m.layer].append(m)
+            grow = [r for r, _ in pins]
+            while grow:
+                r = grow.pop()
+                mine = [m for m in metal[L1] if gap(m, r) <= 0]
+                metal[L1] = [m for m in metal[L1] if gap(m, r) > 0]
+                grow += mine
+
+            index = {}
+            for l, ms in metal.items():
+                for m in ms:
+                    for k in range(int(m.y1 // pitch), int(m.y2 // pitch) + 1):
+                        index.setdefault((l, k), []).append(m)
+            spacing = {l: rule(l, "minspace", "space") for l in metal}
+
+            def clear(r):
+                need = spacing[r.layer]
+                for k in range(int((r.y1 - need) // pitch), int((r.y2 + need) // pitch) + 1):
+                    for m in index.get((r.layer, k), ()):
+                        if gap(r, m) < need:
+                            return False
+                return True
+
+            def vert(l, x, a, b):
+                w = rule(l, "width")
+                return Rect(l, int(x - w // 2), int(a), w, int(b - a))
+
+            def horiz(l, a, b, y1, h):
+                return Rect(l, int(min(a, b)), int(y1), int(abs(b - a)), int(h))
+
+            def via(l, x, wire):
+                "the first via on `wire` whose pads are clear"
+                for t in ([flatVia(l, x, wire)]
+                          + [viaPad(l, x, wire, sd, tall) for tall in (False, True)
+                             for sd in ("middle", "low", "high")]):
+                    if clear(t[1]) and clear(t[2]):
+                        return t
+                return None
+
+            def wirelen(rs):
+                return sum(max(r.width(), r.height()) for r in rs)
+
+            #- the places where the pins of the nets still to come can
+            #- have their via stacks. A wire that takes the last place
+            #- of such a pin is as good as a short
+            done = self._netroute_done = getattr(self, "_netroute_done", set())
+            done.add(net)
+            if not hasattr(self, "_netroute_places"):
+                self._netroute_places = {}
+                for i in self.children:
+                    if not i.isInstance() or i.isCut():
+                        continue
+                    pm, ps = self._column(i)
+                    for q in i.children:
+                        r = q.get(L1) if q.isPort() and q.childName not in ("AVDD", "AVSS") else None
+                        if r is None or r.layer != L1 or r.isVertical():
+                            continue
+                        found = []
+                        for s in self.STACKS:
+                            x = int(pm + ps * s * pitch)
+                            b = horiz(L1, min(r.x1, x), max(r.x2, x), r.y1, r.height())
+                            t = flatVia(L1, x, b)
+                            u = flatVia(L2, x, t[2])
+                            if all(gap(t[2], m) >= spacing[L2] for m in metal[L2]):
+                                found.append((t[2], u[2]))
+                        self._netroute_places[(i.instanceName, q.childName)] = (q.name, found)
+            places = [v for v in self._netroute_places.values()
+                      if v[0] not in done and len(v[1]) > 0]
+
+            def harm(shapes):
+                "how much the shapes take from the pins still to come"
+                up = [q for q in shapes if q.layer in (L2, L3)]
+                total = 0
+                for n, spots in places:
+                    ok = 0
+                    for p2, p3 in spots:
+                        if all(gap(q, p2 if q.layer == L2 else p3) >= spacing[q.layer]
+                               for q in up) and clear(p2) and clear(p3):
+                            ok += 1
+                    if ok < len(spots):
+                        total += 200 if ok == 0 else (len(spots) - ok) / ok
+                return total * pitch / 4
+
+            #- sideways out of the cell, on the horizontal layer
+            side = re.search(r"\b(left|right)\b", options)
+            if side and pins:
+                (r0, i), best = pins[0], None
+                pm, ps = self._column(i)
+                ex = self.x1 if side.group(1) == "left" else self.x2
+                for s in self.TRACKS:
+                    x = int(pm + ps * s * pitch)
+                    b = horiz(L1, min(r0.x1, x), max(r0.x2, x), r0.y1, r0.height())
+                    v1 = via(L1, x, b) if clear(b) else None
+                    v2 = via(L2, x, v1[2]) if v1 else None
+                    if v2 is None:
+                        continue
+                    h = rule(L3, "width")
+                    w3 = horiz(L3, x, ex, v2[2].centerY() - h // 2, h)
+                    if clear(w3) and (best is None or w3.width() < best[-1].width()):
+                        best = [b] + v1[0] + v2[0] + [w3]
+                if best is None:
+                    self.log.error(f"addNetRoute: no way for {net}")
+                    continue
+                for q in best:
+                    q.net = net
+                    self.add(q)
+                w3 = best[-1]
+                h = w3.height()
+                self.updatePort(net, Rect(L3, w3.x1 if side.group(1) == "left" else w3.x2 - h, w3.y1, h, h), routeLayer=L3)
+                self.log.info(f"addNetRoute: {net} on {L3}, to the {side.group(1)}")
+                continue
+            best = None
+            cols = {self._column(i) for _, i in pins}
+            fixed = re.search(r"track=(-?[\d.]+)", options)
+            tracks = [float(fixed.group(1))] if fixed else self.TRACKS
+            #- in one column: the pin layer, then the one above
+            if len(cols) == 1 and not edge and "trunk" not in options:
+                (mid, sgn), = cols
+                for t in tracks:
+                    x = int(mid + sgn * t * pitch)
+                    br = [horiz(L1, min(r.x1, x), max(r.x2, x), r.y1, r.height())
+                          for r, _ in pins]
+                    if not all(clear(b) for b in br):
+                        continue
+                    v = vert(L1, x, min(r.y1 for r in br), max(r.y2 for r in br))
+                    if clear(v):
+                        got = br + [v]
+                        cost = (0, wirelen(got))
+                        if best is None or cost < best[0]:
+                            best = (cost, got)
+                        continue
+                    vs = [via(L1, x, b) for b in br]
+                    if None in vs:
+                        continue
+                    v = vert(L2, x, min(q[2].y1 for q in vs), max(q[2].y2 for q in vs))
+                    if clear(v):
+                        got = br + [r for q in vs for r in q[0]] + [v]
+                        cost = (1, wirelen(got) + harm(got))
+                        if best is None or cost < best[0]:
+                            best = (cost, got)
+            #- the trunk
+            if best is None:
+                where = re.search(r"column=(\w+)", options)
+                homes = [self._column(i) for i in self.children if i.isInstance()
+                         and not i.isCut() and (not where or i.instanceName == where.group(1))]
+                for mid, sgn in dict.fromkeys(homes):
+                    for t in (tracks if fixed else self.TRUNKS):
+                        tx = int(mid + sgn * t * pitch)
+                        got, ends, extra, lows = [], [], 0, []
+                        for r, i in pins:
+                            pm, ps = self._column(i)
+                            one = None
+                            for s in self.STACKS:
+                                x = int(pm + ps * s * pitch)
+                                b = horiz(L1, min(r.x1, x), max(r.x2, x), r.y1, r.height())
+                                if not clear(b):
+                                    continue
+                                v1 = via(L1, x, b)
+                                if v1 is None:
+                                    continue
+                                v2 = via(L2, x, v1[2])
+                                if v2 is None:
+                                    continue
+                                h = rule(L3, "width")
+                                w3 = horiz(L3, x, tx, v2[2].centerY() - h // 2, h) if x != tx else v2[2]
+                                if not clear(w3):
+                                    continue
+                                v3 = via(L3, tx, w3) if x != tx else None
+                                if v3 is None:
+                                    for tall in (True, False):
+                                        q = viaPad(L3, tx, w3, "middle", tall)
+                                        if clear(q[1]) and clear(q[2]):
+                                            v3 = q
+                                            break
+                                if v3 is None:
+                                    continue
+                                #- close to the stack of the pin before: join it
+                                #- on the horizontal layer, without a via
+                                near = [e for e in lows if gap(v3[1], e[0]) < spacing[L3]
+                                        or gap(v3[2], e[1]) < spacing[L4]]
+                                if near:
+                                    e = near[0]
+                                    y1 = min(w3.y1, e[0].y1)
+                                    j = Rect(L3, e[0].x1, int(y1), e[0].width(),
+                                             int(max(w3.y2, e[0].y2) - y1))
+                                    if not clear(j):
+                                        continue
+                                    v3 = ([j], e[0], e[1])
+                                sh = [b] + v1[0] + v2[0] + [w3] + v3[0]
+                                c = wirelen([b, w3])
+                                if one is not None and c >= one[0]:
+                                    continue
+                                c += harm(sh)
+                                if one is None or c < one[0]:
+                                    one = (c, sh, v3[2], v3[1])
+                            if one is None:
+                                got = None
+                                break
+                            got += one[1]
+                            ends.append(one[2])
+                            lows.append((one[3], one[2]))
+                            extra += one[0]
+                        if got is None:
+                            continue
+                        a, b = min(q.y1 for q in ends), max(q.y2 for q in ends)
+                        if edge and edge.group(1) == "top":
+                            b = self.y2
+                        elif edge:
+                            a = self.y1
+                        v = vert(L4, tx, a, b)
+                        if not clear(v):
+                            continue
+                        got = got + [v]
+                        cost = (2, wirelen([v]) + extra)
+                        if best is None or cost < best[0]:
+                            best = (cost, got)
+            if best is None:
+                self.log.error(f"addNetRoute: no way for {net}")
+                continue
+            for r in best[1]:
+                r.net = net
+                self.add(r)
+            self.log.info(f"addNetRoute: {net} on {best[1][-1].layer}, "
+                          f"{wirelen([r for r in best[1] if r.layer != L1]):.0f}")
+            if edge:
+                v = best[1][-1]
+                w = v.width()
+                y = v.y2 - w if edge.group(1) == "top" else v.y1
+                self.updatePort(net, Rect(v.layer, v.x1, y, w, w), routeLayer=v.layer)
+
+    def addColumnRails(self, bottom:str, top:str, space:int=2):
+        """The supply of a block of logic columns: a rail on the pin
+        layer under the columns and one over them, as wide as the guard
+        rings. Each ring runs into the rail of its own net."""
+        layer = self._pinLayer()
+        rules = Rules.getInstance()
+        rings = {}
+        def walk(cell, chain, names):
+            for i in cell.children:
+                if not i.isInstance() or i.isCut() or i.layoutcell is None:
+                    continue
+                ports = {q.childName: q for q in i.children if q.isPort()}
+                net = lambda n: names.get(n, n) if chain else n
+                if "B" in ports and "S" in ports:
+                    r = ports["B"].get(layer)
+                    if r is not None:
+                        LayoutCell._applyTransformChain(r, chain)
+                        n = net(ports["B"].name)
+                        rings.setdefault(n, []).append(r)
+                else:
+                    walk(i.layoutcell, chain + (i,),
+                         {q.childName: net(q.name) for q in ports.values()})
+        walk(self, (), {})
+        #- the port is one piece of the ring: take the metal it is part of
+        at = {(r.x1, r.x2): n for n, rs in rings.items() for r in rs}
+        rings = {n: [] for n in rings}
+        for m in self.flatMetal():
+            if m.layer == layer and (m.x1, m.x2) in at:
+                rings[at[(m.x1, m.x2)]].append(m)
+        lo = min(r.y1 for rs in rings.values() for r in rs)
+        hi = max(r.y2 for rs in rings.values() for r in rs)
+        left = min(r.x1 for rs in rings.values() for r in rs)
+        right = max(r.x2 for rs in rings.values() for r in rs)
+        for net, side in ((bottom, -1), (top, 1)):
+            w = max(r.width() for r in rings[net])
+            s = space * rules.get(layer, "space")
+            y = lo - s - w if side < 0 else hi + s
+            rail = Rect(layer, int(left), int(y), int(right - left), int(w))
+            rail.net = net
+            self.add(rail)
+            self.named_rects[f"rail_{'b' if side < 0 else 't'}_{net}"] = rail
+            for x1, x2 in {(r.x1, r.x2) for r in rings[net]}:
+                a = min(r.y1 for r in rings[net] if r.x1 == x1)
+                b = max(r.y2 for r in rings[net] if r.x1 == x1)
+                v = Rect(layer, int(x1), int(min(a, y)), int(x2 - x1), int(max(b, y + w) - min(a, y)))
+                v.net = net
+                self.add(v)
+            self.updatePort(net, rail.getCopy())
+            self.updateBoundingRect()
+
     def _fittedCut(self, rect, toLayer):
         """Largest cut between ``rect``'s layer and ``toLayer`` that fits
         inside ``rect``. A via wider than the pin it lands on reaches over
@@ -2612,9 +3280,14 @@ class LayoutCell(Cell):
             #- the pin to the rail, so in a stack where another net's
             #- pin or wire lies between them the requested lane can run
             #- straight through it (REY_PLL_ROSC_BIAS's trim stack: RT0
-            #- and RT2 climbing past RT1's own via). Keep the requested
-            #- lane when it is clear; otherwise scan the pin's width, and
-            #- a narrower cut shape, for the first that is.
+            #- and RT2 climbing past RT1's own via). The requested lane is
+            #- the DESIGN's decision, so it stands unless it breaks the
+            #- design rule, `minspace`; otherwise scan the pin's width,
+            #- and a narrower cut shape, for the first that keeps the
+            #- layer's `space`. That one is the routing pitch's, 0.3 um
+            #- where the rule on met1 is 0.14, and asking the requested
+            #- lane for it moved drops that were fine (LELOTEMP_OTAR:
+            #- four at 0.24 to 0.28 um, and one had nowhere to go).
             shape = cut_shape
             built = self._buildDrop(name, layer, r, rail, x, w, cuts,
                                     shape, align, pin_cut)
@@ -2629,7 +3302,7 @@ class LayoutCell(Cell):
                 obs_r = [o for o in obstacles if id(o) not in ids]
             else:
                 obs_r = obstacles
-            if self._dropCollides(built, obs_r):
+            if self._dropCollides(built, obs_r, "minspace"):
                 found = None
                 step = max(1, int(w // 6))
                 xs = sorted(range(int(r.x1 + w / 2), int(r.x2 - w / 2) + 1,
@@ -2682,14 +3355,17 @@ class LayoutCell(Cell):
                 #- VCTRL: n_sink from below, p_src from above, via.1a).
                 #- Within a cut and its space of one already there, the
                 #- drop lands on that one instead, with a jog on its own
-                #- layer to the cut's centre.
+                #- layer to the cut's centre. The jog is as high as the
+                #- cut's pad: a wire's width is a little less, and the
+                #- step between them was a notch (met1.2 in
+                #- REY_PLL_ROSC_STAGE's Y).
                 if getattr(ct, "_at_rail", False):
                     near = self._railCutNear(routering, ct)
                     if near is not None:
                         jog = HorizontalRectangleFromTo(
                             layer, int(drop.centerX()),
                             int(near.centerX()),
-                            int(near.centerY() - w / 2), int(w))
+                            int(near.y1), int(near.y2 - near.y1))
                         jog.net = name
                         routering.add(jog)
                         self._drop_rects.append(jog)
@@ -2917,9 +3593,10 @@ class LayoutCell(Cell):
                 out.append((d.layer, d, d.net))
         return out
 
-    def _dropCollides(self, built, obstacles):
-        """Does any part of a drop come within its layer's space of
-        another net's metal?"""
+    def _dropCollides(self, built, obstacles, rule="space"):
+        """Does any part of a drop come within its layer's ``rule`` of
+        another net's metal? A layer that states no ``minspace`` is
+        held to its ``space``."""
         drop, cutlist = built
         geoms = [(drop.layer, drop)]
         for ct in cutlist:
@@ -2934,7 +3611,8 @@ class LayoutCell(Cell):
             if L == pin_layer:
                 continue
             try:
-                sp = rules.get(L, "space")
+                sp = rules.get(L, rule if rules.hasRule(L, rule)
+                               else "space")
             except Exception:
                 sp = 0
             gx1, gy1, gx2, gy2 = g.x1 - sp, g.y1 - sp, g.x2 + sp, g.y2 + sp
@@ -2955,6 +3633,7 @@ class LayoutCell(Cell):
 
         The window is bounded by pad-covers-wire: the wire must stay
         inside the cut's pad or the slide opens the net it serves."""
+        from .gridcheck import gridFromRules
         rules = Rules.getInstance()
         half = ct.width() / 2
         w = rules.get(layers[0], "width")
@@ -2976,7 +3655,9 @@ class LayoutCell(Cell):
 
         if clear(x) or not obstacles:
             return x
-        step = 200
+        #- four grid steps at a time: fine enough to find the gap, and
+        #- on the grid
+        step = 4 * (gridFromRules(rules) or 1)
         d = step
         while d <= slack:
             for xc in (x - d, x + d):
@@ -4196,6 +4877,19 @@ class LayoutCell(Cell):
         """
         return None
 
+    @staticmethod
+    def _cutOrigin(cell):
+        """What to take off an instance's x1,y1 to place a Cut cell's
+        rects WHERE THEY ARE DRAWN.
+
+        A pad grown to the minimum area reaches below zero, and the
+        magic printer does not correct for that: it draws the cell's
+        rects at the instance's x1,y1 as they are. Correcting here and
+        not there snapped a stack 30 nm off its twin in the subcell
+        (LELOTEMP_BIAS_IBP, via2.1a).
+        """
+        return max(0, int(cell.x1)), max(0, int(cell.y1))
+
     def _cutRectsOf(self, obj, dx=0, dy=0, out=None, active=None):
         """Every cut-material rect under `obj`, in this cell's frame."""
         rules = Rules.getInstance()
@@ -4233,7 +4927,7 @@ class LayoutCell(Cell):
                     #- offered the alignment.
                     ox, oy = 0, 0
                     if hasattr(child, "isCut") and child.isCut():
-                        ox, oy = int(cell.x1), int(cell.y1)
+                        ox, oy = self._cutOrigin(cell)
                     self._cutRectsOf(cell, dx + child.x1 - ox,
                                      dy + child.y1 - oy, out, active)
                 continue
@@ -4280,10 +4974,10 @@ class LayoutCell(Cell):
                 if cell is None:
                     out.append((child, self._cutRectsOf(child)))
                     continue
+                ox, oy = self._cutOrigin(cell)
                 out.append((child,
-                            self._cutRectsOf(cell,
-                                             int(child.x1) - int(cell.x1),
-                                             int(child.y1) - int(cell.y1))))
+                            self._cutRectsOf(cell, int(child.x1) - ox,
+                                             int(child.y1) - oy)))
                 continue
             if child.isInstance():
                 continue

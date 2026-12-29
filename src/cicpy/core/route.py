@@ -14,6 +14,13 @@ def _option_int(options, name):
     return int(m.group(2)) if m else None
 
 
+def isNarrow(r, layer):
+    """A gate or drain TAB rather than a bar: no wider than one and a
+    half wires of the layer."""
+    from .rules import Rules
+    return 2 * (r.x2 - r.x1) <= 3 * Rules.getInstance().get(layer, "width")
+
+
 def trunkAnchorCoords(rects, layer):
     """{anchor name: the coordinate it resolves to}, from the pins.
 
@@ -35,7 +42,7 @@ def trunkAnchorCoords(rects, layer):
     #- the RIGHTMOST narrow rect: instances carry duplicate subports,
     #- and the narrowest pick has landed a rail on the neighbouring
     #- bars before (measured)
-    narrow = [r for r in rects if (r.x2 - r.x1) <= 4000]
+    narrow = [r for r in rects if isNarrow(r, layer)]
     pick = max(narrow or rects, key=lambda r: r.x1)
     return {
         "trunktab": int(pick.x1) + int((pick.x2 - pick.x1) // 2),
@@ -977,7 +984,6 @@ class Route(Cell):
         #- same-net pads (measured: 36 met1/mcon errors down one
         #- stack). The second connection adds nothing the trunk metal
         #- does not already carry.
-        placed_cut_ys = []
         placed_cut_spans = []
         placed_cut_ids = set()
         #- CROWDED IS ABOUT THE PADS, not the centres. A diode variant's
@@ -1001,18 +1007,15 @@ class Route(Cell):
                 #- the same start cut serves every connection; seeing
                 #- it again is not a collision with itself
                 return False
-            yc = cut.centerY()
             y1, y2 = int(cut.y1), int(cut.y2)
-            if (any(abs(yc - y) < 4800 for y in placed_cut_ys)
-                    or any(y1 - _space < b and a < y2 + _space
-                           for a, b in placed_cut_spans)):
+            if any(y1 - _space < b and a < y2 + _space
+                   for a, b in placed_cut_spans):
                 #- drop it entirely: left in place it is a stray pad
                 #- on the pin, and the pad gap it was skipped for
                 #- would just reappear there
                 if cut in self.children:
                     self.children.remove(cut)
                 return True
-            placed_cut_ys.append(yc)
             placed_cut_spans.append((y1, y2))
             placed_cut_ids.add(id(cut))
             return False
@@ -1055,6 +1058,9 @@ class Route(Cell):
         
         def wire(r1, r2):
             height = min(r1.height(), r2.height())
+            #- as wide as the pins, unless the route names a width
+            if self.routeWidthRule != "width":
+                height = Rules.getInstance().get(self.routeLayer, self.routeWidthRule)
             center = r1.centerY()
             r = Rect(self.routeLayer, r1.x1, center - height/2.0,
                      r2.x2 - r1.x1, height)

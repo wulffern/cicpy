@@ -55,13 +55,12 @@ def strap_over(cell, r, layers, gaps=None):
                 #- Rules.get RAISES on a missing rule -- an `or 0`
                 #- default never runs, and the first build died
                 #- mid-write and deleted the .mag it was replacing.
-                #- The cut layers here carry width/space but no
-                #- enclosure rule, so the metal's own margin is used.
-                try:
-                    enc = int(rules.get(cname, "enclosure"))
-                except Exception:
-                    enc = 0
-                enc = max(enc, 700)
+                #- The enclosure is stated on the METALS, per cut:
+                #- the larger of the two that hold this one.
+                enc = max([int(rules.get(m, cname + "encOpposite"))
+                           for m in (below, lay)
+                           if rules.hasRule(m, cname + "encOpposite")]
+                          or [0])
                 cr = Rect(cname, seg.x1 + enc, seg.y1 + enc,
                           (seg.x2 - seg.x1) - 2 * enc,
                           (seg.y2 - seg.y1) - 2 * enc)

@@ -226,6 +226,39 @@ class CellGroup(LayoutCell):
         self.layout = layout
         self.boundary_ports = {}
 
+    #- The phases, as no-ops a design overrides: the same eight
+    #- LayoutCell.layout() dispatches. They are called on every group
+    #- core/subcell.py calls a subcell, and that includes one made with
+    #- addStack() or marked `subcell = True`, which has no class of its
+    #- own. `route` cannot join them: Cell.route is real, and a hook
+    #- would shadow it.
+    #-
+    #- Only beforeRoute's return value is read: True means "this group
+    #- is routed, the built-in router must not touch it".
+    def beforePlace(self, entry):
+        return None
+
+    def afterPlace(self, entry):
+        return None
+
+    def beforeRoute(self, entry):
+        return None
+
+    def afterRoute(self, entry):
+        return None
+
+    def beforePaint(self, entry):
+        return None
+
+    def afterPaint(self, entry):
+        return None
+
+    def beforePorts(self, entry):
+        return None
+
+    def afterPorts(self, entry):
+        return None
+
     def routeInternal(self):
         """The group's say on its own internal routing, asked by
         route_stack_level after the hooks have run. Return None to
@@ -1252,11 +1285,7 @@ class StackGroup(CellGroup):
         """
         if inst is None:
             return self
-        rules = Rules.getInstance()
-        if rules is not None and rules.hasRules():
-            width = rules.get("M1", "width")
-        else:
-            width = 320
+        width = Rules.getInstance().get("M1", "width")
         cy = int(inst.centerY())
         rect = Rect("M1", int(inst.x1), cy - width // 2, int(inst.width()), int(width))
         #- the tie is SUPPLY metal, and the router must know: net-less
@@ -1278,7 +1307,7 @@ class StackGroup(CellGroup):
         self.updateBoundingRect()
         return self
 
-    def plateRail(self, net, layer, widthmult=3, inset=5000,
+    def plateRail(self, net, layer, widthmult=3, inset=None,
                   direction="v"):
         """A plain bar along the bank, joining every member's plate.
 
@@ -1286,7 +1315,8 @@ class StackGroup(CellGroup):
         layer, so a bar over the bank IS the connection -- no cuts, no
         router. Computed from the INSTANCE boxes (the stored pin rects
         live in another frame after the floorplan moves the bank);
-        ``inset`` keeps the bar ends on the end members' plates. The
+        ``inset`` keeps the bar ends on the end members' plates, by
+        default the layer's own width and space. The
         same ownership mechanics as the dummy straps: the bar belongs
         to the stack and publishes with it.
 
@@ -1302,7 +1332,10 @@ class StackGroup(CellGroup):
             self.layout.log.warning(
                 f"plateRail {self.name}/{net}: only {len(insts)} members")
             return None
-        w = Rules.getInstance().get(layer, "width") * widthmult
+        rules = Rules.getInstance()
+        w = rules.get(layer, "width") * widthmult
+        if inset is None:
+            inset = int(rules.get(layer, "width") + rules.get(layer, "space"))
         if direction == "h":
             y = (min(int(i.y1) for i in insts)
                  + max(int(i.y2) for i in insts)) / 2
@@ -1399,11 +1432,7 @@ class StackGroup(CellGroup):
         #- step: stack_subckt emits fills with every terminal on the
         #- stack's supply.
         if fills and self.tap_instances:
-            rules = Rules.getInstance()
-            if rules is not None and rules.hasRules():
-                width = rules.get("M1", "width")
-            else:
-                width = 320
+            width = Rules.getInstance().get("M1", "width")
             lo = min(int(i.centerY()) for i in fills)
             hi = max(int(i.centerY()) for i in fills)
             tap = min(self.tap_instances,

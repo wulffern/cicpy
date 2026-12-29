@@ -108,6 +108,14 @@ class BlockCellInstance(Instance):
             self.setAngle("MY")
         elif my:
             self.setAngle("MX")
+        #- the mirror line is the edge of the REAL cell. The view holds
+        #- metal only, so its own box is smaller, and a flipped cell
+        #- came back shifted by the difference.
+        real = getattr(block, "parent", None)
+        if real is not None and mx:
+            self.xcell = real.x2
+        elif real is not None and my:
+            self.ycell = real.y2
 
     def rects(self, xforms=()):
         """This instance's contents, in the frame `xforms` leads to."""

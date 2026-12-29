@@ -37,8 +37,52 @@ import re
 import logging
 
 from .layoutcell import LayoutCell
+from .rules import Rules
 
 log = logging.getLogger("SidecarPycell")
+
+
+def length(v, layout):
+    """A length a sidecar declares (`channel`, `xspace`), in layout units.
+
+    `10 * PITCH` or `3 * SPACE` (core/path.py) come from the technology,
+    on the metal with the widest lane, so the same line is right in the
+    next one. A bare number is um, which is what older sidecars say.
+    """
+    if hasattr(v, "resolve"):
+        rules = Rules.getInstance()
+        return max(v.resolve(m) for m in layout._metalStack()
+                   if rules.hasRule(m, "width") and rules.hasRule(m, "space"))
+    return v * layout.um
+
+
+def default_channel(tracks):
+    """The channel of a cell that names none: a number of the
+    technology's routing tracks, in layout units."""
+    return Rules.getInstance().get("ROUTE", "verticalgrid") * tracks
+
+
+def edgeRing(cell, side):
+    """The width of the guard ring that stands on the left or right edge
+    of a cell, read from its metal. 0 when there is none."""
+    layer = cell._pinLayer()
+    x = cell.x1 if side == "left" else cell.x2
+    return max((int(r.width()) for r in cell.flatMetal()
+                if r.layer == layer
+                and int(r.x1 if side == "left" else r.x2) == int(x)
+                and r.x1 != r.x2 and r.height() * 4 >= r.width()),
+               default=0)
+
+
+def sharedRing(log, left, right):
+    """How far `right` moves over `left` so that they share a guard
+    ring. Both need one of the same width at that edge."""
+    a, b = edgeRing(left, "right"), edgeRing(right, "left")
+    if not a or a != b:
+        log.error(f"xspace 'share': {left.name} and {right.name} have "
+                  f"guard rings of {a} and {b} at that edge")
+        return 0
+    return a
 
 
 class SidecarPycell:
@@ -82,7 +126,8 @@ class SidecarPycell:
         if not spec.get("stacks"):
             return
         p = spec.get("place", {})
-        channel = p.get("channel", 6) * layout.um
+        channel = length(p["channel"], layout) if "channel" in p \
+            else default_channel(15)
 
         insts = sorted(layout.iterInstances(),
                        key=lambda i: getattr(i, "instanceName", ""))
@@ -157,7 +202,7 @@ class SidecarPycell:
             st.addTaps()
 
         #- rows: abut left to right (bottoms aligned), rows bottom up.
-        #- A subcell's `xspace` (um) opens a gap on ITS LEFT: the seam
+        #- A subcell's `xspace` opens a gap on ITS LEFT: the seam
         #- rule between two cells is a property of the pair, and abut
         #- is only right when their edge geometry says so (a pnp
         #- array's guard against an nmos stack is not such a pair --
@@ -172,8 +217,11 @@ class SidecarPycell:
             for (a, b), nm in zip(zip(row[1:], row[:-1]), names[1:]):
                 a.abutRight(b)
                 gap = xspace.get(nm, 0)
+                if gap == "share":
+                    layout.log.error("xspace 'share' is for finished cells")
+                    continue
                 if gap:
-                    a.translate(int(gap * layout.um), 0)
+                    a.translate(int(length(gap, layout)), 0)
         for g in groups.values():
             g.updateBoundingRect()
         for below, above in zip(row_stacks[:-1], row_stacks[1:]):
@@ -939,7 +987,8 @@ class HierPycell:
     def placeHier(self):
         spec = self.spec
         hier = spec.get("hier", {})
-        channel = hier.get("channel", 8) * self.um
+        channel = length(hier["channel"], self) if hier.get("channel") is not None \
+            else default_channel(20)
         rows = [["x" + n for n in row] for row in spec.get("rows", [])]
         xspace = {"x" + e["name"]: e.get("xspace", 0)
                   for e in spec.get("subcells", [])}
@@ -952,14 +1001,14 @@ class HierPycell:
         #- row the columns ABUT, left to right, exactly as the flat
         #- recipe abuts the groups -- a subcell's box IS its column,
         #- and its guard ring overhangs into the neighbour's, which is
-        #- how two abutted columns share one guard. `xspace` (um)
+        #- how two abutted columns share one guard. `xspace`
         #- opens a gap on a subcell's LEFT for the pair whose edge
         #- geometry refuses to abut.
         slots = {}
         y = 0
         row_tops = []
         for row in rows:
-            x, tallest = 0, 0
+            x, tallest, before = 0, 0, None
             for nm in row:
                 cktInst = insts.get(nm)
                 if cktInst is None:
@@ -970,9 +1019,14 @@ class HierPycell:
                 if sub is None:
                     raise ValueError(f"place: no built cell "
                                      f"{cktInst.subcktName} for {nm}")
-                x += int(xspace.get(nm, 0) * self.um)
+                gap = xspace.get(nm, 0)
+                if gap == "share":
+                    x -= sharedRing(self.log, before, sub) if before else 0
+                else:
+                    x += int(length(gap, self))
                 slots[nm] = (x, y)
                 x += int(sub.x2 - sub.x1)
+                before = sub
                 tallest = max(tallest, int(sub.y2 - sub.y1))
             row_tops.append(y + tallest)
             y += tallest + channel

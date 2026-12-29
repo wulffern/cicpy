@@ -31,7 +31,7 @@ cell:
         rows = [[n_load_a, n_load_b], [p_in_a, p_bias]]  # the classes
         supplies = [{"net": "VDD_1V8", "ring": "t", "strap": "top"}]
 
-        channel = 8            # um between the rows in the top
+        channel = 13 * PITCH   # between the rows in the top
         routes = [             # the top's ChannelRoutes: how the
             {"net": "VCP", "track": 6,           # pieces are JOINED.
              "drops": [[n_mirr, "M2", "left"]]},   # May be empty; the
@@ -130,66 +130,26 @@ def _attrs(cls, keys):
     return out
 
 
-class Subcell:
-    """Marker mixin of a declared subcell: Stack/DiffPair/Mirror.
+class Stack(StackGroup):
+    """A declared subcell. It IS the StackGroup the recipe builds.
 
-    AND THE PHASES, as the no-ops a design overrides. These are the
-    same eight LayoutCell.layout() dispatches, so a subcell class and
-    a cell class are written the same way -- override the phase you
-    care about, call super() if the base does anything.
-
-    They are methods, not a registry: there was a `_HOOK_NAMES`
-    whitelist and a `hooks_of()` that read the design's class dicts to
-    tell a declared hook from an inherited one, and neither buys
-    anything. Every one of these names is free on StackGroup, so
-    calling the method IS the dispatch, and a design that declares
-    none pays for nothing. (`route` is the one name that cannot join
-    them: Cell.route is real, and a hook would shadow it.)
-
-    `beforeRoute` is the only one whose return value is read: True
-    means "this subcell is routed, the built-in router must not touch
-    it".
+    The hooks a design overrides (beforePlace, afterPlace, beforeRoute
+    ... afterPorts) are no-ops on CellGroup, so a declared stack and one
+    made with addStack() answer to the same calls.
     """
     type = "stack"
 
-    def beforePlace(self, entry):
-        return None
+    def __init__(self, layout, name=None):
+        super().__init__(layout, name or type(self).__name__)
+        self.kind = self.type
 
-    def afterPlace(self, entry):
-        return None
-
-    def beforeRoute(self, entry):
-        return None
-
-    def afterRoute(self, entry):
-        return None
-
-    def beforePaint(self, entry):
-        return None
-
-    def afterPaint(self, entry):
-        return None
-
-    def beforePorts(self, entry):
-        return None
-
-    def afterPorts(self, entry):
-        return None
+    #- declaration order is spec order: membership regexes are tried
+    #- first to last, so the file reads specific to general
+    _sidecar_index = 0
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
-        #- declaration order is spec order: membership regexes are
-        #- tried first to last, so the file reads specific to general
         cls._sidecar_index = next(_counter)
-
-
-class Stack(Subcell, StackGroup):
-    """A declared subcell that IS the StackGroup the recipe builds."""
-    type = "stack"
-
-    def __init__(self, layout, name=None):
-        StackGroup.__init__(self, layout, name or type(self).__name__)
-        self.kind = self.type
 
 
 class DiffPair(Stack):
@@ -211,13 +171,13 @@ class Mirror(Stack):
 class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
     """Base of a declared cell -- and the cell. Subclass, declare, done.
 
-    Class declarations: `place` (placement knobs), nested Subcell
+    Class declarations: `place` (placement knobs), nested Stack
     classes, `rows` (the floorplan, bottom row first, referencing the
     classes), `supplies`, and for a cell made of subcells `channel`
-    (um between the rows) and `routes` (one ChannelRoute per crossing
+    (between the rows, `10 * PITCH`) and `routes` (one ChannelRoute per crossing
     net).
 
-    WHAT A CELL IS MADE OF is what it HOLDS. Nested Subcell classes
+    WHAT A CELL IS MADE OF is what it HOLDS. Nested Stack classes
     and the cell is made of SUBCELLS: hierarchy() splits its netlist,
     builds each part as a cell of its own and registers it, place()
     tiles them and route() lays the crossing nets. None, and the cell
@@ -233,7 +193,9 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
     """
     rows = []
     supplies = []
-    channel = 8
+    #- between the rows, `10 * PITCH`; None is a number of the
+    #- technology's routing tracks, see sidecarcell.default_channel
+    channel = None
     routes = None
     #- `place` the declaration and place() the method are the same
     #- name on the same object now, so the declaration is read off
@@ -304,7 +266,7 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
         """The class as the spec dict the recipes consume."""
         cells = [v for base in _user_bases(cls)
                  for v in vars(base).values()
-                 if isinstance(v, type) and issubclass(v, Subcell)]
+                 if isinstance(v, type) and issubclass(v, Stack)]
         cells.sort(key=lambda c: c._sidecar_index)
 
         spec = {}

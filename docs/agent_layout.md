@@ -748,6 +748,36 @@ Two rules follow:
 moment when a short can only be the placement's. Everything after it
 is two error sources mixed.
 
+## Logic columns: gates in poly, wires on tracks
+
+The cells of rey_tr are compiled from JSON (`cicpy compile`) and drawn
+with route calls only. A column is one nmos and one pmos side by side,
+VSS on the guard ring at one edge and VDD at the other. The five tracks
+in the middle are `ROUTE.track` apart, 0 in the middle, and every call
+takes a track number. No call takes a distance.
+
+| Call                                     | What it draws                                                                          |
+|------------------------------------------|----------------------------------------------------------------------------------------|
+| `addGuardTie(net)`                       | Every source and drain on a supply to its own guard ring. Short for `addPowerGuardConnection` |
+| `addGateContact(path, track, side, name)`| Two contacts on a gate, one edge of the pad flush with the poly                        |
+| `addTrackRoute(net, track, options)`     | A straight vertical wire, on the pin layer where the way is clear, one layer up where it crosses |
+| `addTrackRoute(net, track, "poly")`      | Joins the gates of a net in poly                                                       |
+| `addRowRoute(net, row, from, to, name)`  | A thin horizontal wire in a free row, for a net that has to change side                |
+| `addNetRoute(net, options, instances)`   | A net between cells. Finds its own track: pin layer, the layer above, or a trunk two layers higher |
+| `addColumnRails(bottom, top)`            | A supply rail under and over a block of columns                                        |
+
+`overlapCells` lets a cell share its last row with the next one where
+the nets agree on both sides. That zone belongs to both cells, so a
+cell may only have the net of its last row there. cicpy checks it and
+does not overlap a cell that breaks it.
+
+In a sidecar, `xspace = "share"` stands a finished subcell on the guard
+ring of the one before it.
+
+The smallest contact and via come from `minwidth`, `minspace` and
+`<cut>minenclosure`/`<cut>minencOpposite` where the technology has
+them, and from the usual rules where it has not.
+
 ## Look before you route
 
 A track number is an *offset from the net's own pins*:

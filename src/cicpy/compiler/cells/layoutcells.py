@@ -87,6 +87,27 @@ class LayoutCell(_CicpyLayoutCell):
             at(0), at(1), at(3), at(2),
             options=at(4), routeTypeOverride=at(5))
 
+    #- one required argument, so the dispatcher hands the array over whole
+    def addGuardTie(self, *args):
+        obj = args[0] if len(args) == 1 and isinstance(args[0], list) else list(args)
+        return super().addGuardTie(*obj)
+
+    def addGateContact(self, *args):
+        obj = args[0] if len(args) == 1 and isinstance(args[0], list) else list(args)
+        return super().addGateContact(*obj)
+
+    def addTrackRoute(self, *args):
+        obj = args[0] if len(args) == 1 and isinstance(args[0], list) else list(args)
+        return super().addTrackRoute(*obj)
+
+    def addNetRoute(self, *args):
+        obj = args[0] if len(args) == 1 and isinstance(args[0], list) else list(args)
+        return super().addNetRoute(*obj)
+
+    def addColumnRails(self, *args):
+        obj = args[0] if len(args) == 1 and isinstance(args[0], list) else list(args)
+        return super().addColumnRails(*obj)
+
     #- The JSON-array calling convention only: the implementations
     #- live on the core LayoutCell, where any flow can call them with
     #- ordinary arguments. These adapters unpack the object file's

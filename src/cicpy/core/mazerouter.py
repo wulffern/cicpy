@@ -2276,9 +2276,10 @@ def route_stack_level(layout, margin=None, log=None, only=None,
                             #- of bars wants the overlap's right
                             #- edge. Same narrow test the anchors
                             #- themselves use.
+                            from cicpy.core.route import isNarrow
                             _order = (("trunktab", "trunkright",
                                        "trunkleft")
-                                      if any(int(g.x2 - g.x1) <= 4000
+                                      if any(isNarrow(g, tm.pin_layer)
                                          for g in group)
                                       else ("trunkright", "trunktab",
                                         "trunkleft"))

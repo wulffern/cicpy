@@ -292,9 +292,9 @@ def _grid(cell):
     try:
         from .gridcheck import gridFromRules
         from .rules import Rules
-        return gridFromRules(Rules.getInstance()) or 50
+        return gridFromRules(Rules.getInstance()) or 1
     except Exception:
-        return 50
+        return 1
 
 
 def _net_pins(cell, net):

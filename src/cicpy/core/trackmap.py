@@ -237,8 +237,14 @@ class TrackMap:
             self.directions.setdefault(self.pin_layer,
                                        self.pin_travel
                                        or self._pin_layer_direction())
-        self.hpitch = int(self._rule("ROUTE", "horizontalgrid", 3000))
-        self.vpitch = int(self._rule("ROUTE", "verticalgrid", 4000))
+        #- a technology that states no routing grid is routed on the
+        #- widest pitch of the layers in the map
+        pitch = max([self._rule(l, "width", 0) + self._rule(l, "space", 0)
+                     for l in self.directions] or [0])
+        self.hpitch = int(self._rule("ROUTE", "horizontalgrid", pitch)
+                          or pitch)
+        self.vpitch = int(self._rule("ROUTE", "verticalgrid", pitch)
+                          or pitch)
         self.extent = extent
         self.tracks = {}
 

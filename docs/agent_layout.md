@@ -854,6 +854,7 @@ takes a track number. No call takes a distance.
 | `addRowRoute(net, row, from, to, name)`  | A thin horizontal wire in a free row, for a net that has to change side                |
 | `addNetRoute(net, options, instances)`   | A net between cells. Finds its own track: pin layer, the layer above, or a trunk two layers higher |
 | `addColumnRails(bottom, top)`            | A supply rail under and over a block of columns                                        |
+| `addGuardStraps(net)`                    | Metal over the guard rings on a supply, up to its rail                                 |
 
 `overlapCells` lets a cell share its last row with the next one where
 the nets agree on both sides. That zone belongs to both cells, so a
@@ -871,6 +872,22 @@ second column, so that two share a guard ring, `overlap` is
 `overlapCells`, and `flip` is a regex of the cells that may stand on their
 head where that lets two more share a row. The rails and the nets are
 drawn in `afterRoute`, with `addColumnRails` and `addNetRoute`.
+
+### Metal over the supplies
+
+The pin layer can have a high resistance. Locali in sky130 is 12.8 ohm per
+square, a hundred times met1, and neither DRC, LVS nor an extraction of the
+capacitance shows it. The current of every source goes through the guard
+ring and the rail, so a large array loses tens of millivolts there.
+
+- `"straps": ["M2"]` on an entry of `supplies` lays M2 over the rail, and
+  `"port": "M2"` puts the pin on it. The stitch is contact paint, which a via
+  from the parent may not half overlap, so the parent should meet the metal
+- `addGuardStraps(net)` in `afterRoute` lays metal over the upright sides of
+  the guard rings, up to the rail
+- `addColumnRails(bottom, top, straps=["M2"])` does both for logic. Two blocks
+  that share a guard ring cannot both have the stitch on it: give one of them
+  `shared="left"` or `"right"`
 
 ### A layout that is not divided as the schematic is
 

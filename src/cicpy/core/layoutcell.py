@@ -2782,16 +2782,19 @@ class LayoutCell(Cell):
                 y = v.y2 - w if edge.group(1) == "top" else v.y1
                 self.updatePort(net, Rect(v.layer, v.x1, y, w, w), routeLayer=v.layer)
 
-    def addColumnRails(self, bottom:str, top:str, space:int=2):
-        """The supply of a block of logic columns: a rail on the pin
-        layer under the columns and one over them, as wide as the guard
-        rings. Each ring runs into the rail of its own net."""
+    def _guardRings(self):
+        """The guard rings of the devices in this cell: net -> the metal
+        on the pin layer that has the ring's sides, full length."""
         layer = self._pinLayer()
-        rules = Rules.getInstance()
         rings = {}
         def walk(cell, chain, names):
             for i in cell.children:
-                if not i.isInstance() or i.isCut() or i.layoutcell is None:
+                if not i.isInstance():
+                    #- a stack: its devices are the cell's own
+                    if i.isCell():
+                        walk(i, chain, names)
+                    continue
+                if i.isCut() or i.layoutcell is None:
                     continue
                 ports = {q.childName: q for q in i.children if q.isPort()}
                 net = lambda n: names.get(n, n) if chain else n
@@ -2811,6 +2814,20 @@ class LayoutCell(Cell):
         for m in self.flatMetal():
             if m.layer == layer and (m.x1, m.x2) in at:
                 rings[at[(m.x1, m.x2)]].append(m)
+        return rings
+
+    def addColumnRails(self, bottom:str, top:str, space:int=2, straps=None, shared=""):
+        """The supply of a block of logic columns: a rail on the pin
+        layer under the columns and one over them, as wide as the guard
+        rings. Each ring runs into the rail of its own net. `straps` names
+        the layers to lay over the rails and the rings, where the pin
+        layer has a high resistance, and the pins are then on the last of
+        them. `shared` is "left" or "right": that ring is a neighbour's too,
+        and the neighbour has the straps on it."""
+        from .routering import strap_over
+        layer = self._pinLayer()
+        rules = Rules.getInstance()
+        rings = self._guardRings()
         lo = min(r.y1 for rs in rings.values() for r in rs)
         hi = max(r.y2 for rs in rings.values() for r in rs)
         left = min(r.x1 for rs in rings.values() for r in rs)
@@ -2823,14 +2840,55 @@ class LayoutCell(Cell):
             rail.net = net
             self.add(rail)
             self.named_rects[f"rail_{'b' if side < 0 else 't'}_{net}"] = rail
+            bars = [rail]
             for x1, x2 in {(r.x1, r.x2) for r in rings[net]}:
                 a = min(r.y1 for r in rings[net] if r.x1 == x1)
                 b = max(r.y2 for r in rings[net] if r.x1 == x1)
                 v = Rect(layer, int(x1), int(min(a, y)), int(x2 - x1), int(max(b, y + w) - min(a, y)))
                 v.net = net
                 self.add(v)
-            self.updatePort(net, rail.getCopy())
+                bars.append(v)
+            if straps:
+                #- clear of the neighbour's metal on the shared ring
+                sp = max(rules.get(l, "space") for l in straps)
+                edge = {"left": left, "right": right}.get(shared)
+                for bar in bars:
+                    x1, x2 = int(bar.x1), int(bar.x2)
+                    if edge is not None and x1 == left and shared == "left":
+                        x1 += int(w + sp)
+                    if edge is not None and x2 == right and shared == "right":
+                        x2 -= int(w + sp)
+                    if x2 <= x1:
+                        continue
+                    for r in strap_over(self, Rect(layer, x1, int(bar.y1), x2 - x1, int(bar.height())), straps):
+                        r.net = net
+                    if bar is rail:
+                        rail = Rect(straps[-1], x1, int(bar.y1), x2 - x1, int(bar.height()))
+            self.updatePort(net, rail.getCopy(), routeLayer=rail.layer)
             self.updateBoundingRect()
+
+    def addGuardStraps(self, net:str, layers=("M2",)):
+        """Metal over the upright sides of the guard rings on `net`, from the
+        ring to the net's rail, stitched full length.
+
+        The guard ring carries the sources' current to the rail, and on the
+        pin layer alone, locali in sky130, the drop along it is tens of
+        millivolts: a mirror's units then have different gate-source
+        voltages."""
+        from .routering import strap_over
+        rail = self.named_rects.get(f"rail_{net}")
+        rings = self._guardRings().get(net, [])
+        if not rings:
+            self.log.error(f"addGuardStraps: no guard ring on {net}")
+            return
+        for x1, x2 in sorted({(r.x1, r.x2) for r in rings}):
+            ys = [y for r in rings if r.x1 == x1 for y in (r.y1, r.y2)]
+            if rail is not None:
+                r = rail.getDefault()
+                ys += [r.y1, r.y2]
+            bar = Rect(self._pinLayer(), int(x1), int(min(ys)), int(x2 - x1), int(max(ys) - min(ys)))
+            for r in strap_over(self, bar, layers):
+                r.net = net
 
     def _fittedCut(self, rect, toLayer):
         """Largest cut between ``rect``'s layer and ``toLayer`` that fits

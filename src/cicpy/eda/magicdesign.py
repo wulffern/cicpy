@@ -107,6 +107,12 @@ class MagicDesign(cic.Design):
                 design.fromJsonFilesWithDependencies(path)
             self._compiled[lib] = design
         cell = self._compiled[lib].cells.get(name)
+        if cell is None:
+            #- a cell made with a sidecar has a .cic of its own
+            path = os.path.join(os.path.realpath(lib), name + ".cic")
+            if os.path.exists(path):
+                self._compiled[lib].fromJsonFilesWithDependencies(path)
+                cell = self._compiled[lib].cells.get(name)
         if cell is not None:
             cell.libpath = getattr(mag.getLayoutCell(), "libpath", "")
         return cell

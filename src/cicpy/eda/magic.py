@@ -222,8 +222,14 @@ class Magic(cic.LayoutCell):
         for u in self.uses:
             sub = self.resolveUse(u["cell"], u.get("libpath", ""))
             if sub is not None:
-                out.append((sub, int(u["dx"]), int(u["dy"]),
-                            u["mx"], u["my"]))
+                #- magic gives the origin of a mirrored cell, which is
+                #- its right or upper edge. A place is the lower left
+                dx, dy = int(u["dx"]), int(u["dy"])
+                if u["mx"]:
+                    dx -= int(sub.x2)
+                if u["my"]:
+                    dy -= int(sub.y2)
+                out.append((sub, dx, dy, u["mx"], u["my"]))
         return out
 
     def resolveUse(self, cellname, libpath=""):

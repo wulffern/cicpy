@@ -574,6 +574,18 @@ class SidecarPycell:
                                     widthmult=3, spacemult=2,
                                     straps=s.get("straps"),
                                     strap_gaps=s.get("strap_gaps"))
+                #- `port` is the layer the supply pin is on. With straps
+                #- it should be theirs: the stitch is contact paint, and
+                #- a via from the parent may not half overlap it
+                if s.get("port"):
+                    from .rect import Rect
+                    r = layout.named_rects[f"rail_{net}"].getDefault()
+                    #- a rect of the cell: a port follows the one it has
+                    bar = Rect(s["port"], int(r.x1), int(r.y1),
+                               int(r.width()), int(r.height()))
+                    bar.net = net
+                    layout.add(bar)
+                    layout.updatePort(net, bar)
             if devices:
                 layout.addPowerGuardConnection(
                     net, excludeInstances=s.get("guard_exclude", ""))

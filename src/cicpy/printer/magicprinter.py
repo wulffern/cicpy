@@ -217,7 +217,7 @@ class MagicPrinter(DesignPrinter):
 
         sigclass = p.sigclass
 
-        lbl = f"""flabel {routeLayerAlias} s %d %d %d %d 0 FreeSans 400 0 0 0 {p.name}
+        lbl = f"""flabel {routeLayerAlias} s %d %d %d %d 0 FreeSans 400 0 0 0 {getattr(p, "label", "") or p.name}
 """ % (x1,y1,x2,y2)
 
         #- Only a node on the subcircuit interface can be a port. A label on an

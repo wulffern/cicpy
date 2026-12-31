@@ -46,6 +46,9 @@ class Port(Rect):
     def __init__(self,name="",routeLayer=None,rect=None):
         super().__init__()
         self.name = name
+        #- what the layout calls the pin, when that is not the name in the
+        #- netlist: ui_in[0] for ui_in<0>
+        self.label = ""
 
         self.routeLayer = routeLayer or (rect.layer if rect else None)
         self.rect = rect

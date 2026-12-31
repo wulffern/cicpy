@@ -216,6 +216,14 @@ that the cell wires itself.
 `tests/matched` runs pairs and mirrors of many sizes through DRC and LVS.
 `tests/lean` has the proofs about the placement and the height of a column.
 
+### Wires between finished blocks
+
+For a floorplan that is worked out beforehand, `self.drawTraces(traces, origin)`
+in `beforeRoute` draws a list of wires: where each starts, and then the x, the y
+or the layer it goes to. The distances are from the corner of a block, so that
+the wires follow it. Check the placement and the free lanes first, since a trace
+does not avoid anything.
+
 ### Paths: the router's conclusions live in the sidecar
 
 The maze router decides; the decision belongs in the design — and it

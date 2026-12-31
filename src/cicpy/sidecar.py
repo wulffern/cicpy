@@ -573,6 +573,52 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
                        "metal without a mirror image, um2: " + ", ".join(
                            f"{k} {v:.3f}" for k, v in bad.items())))
 
+    def drawTraces(self, traces, origin=(0, 0)):
+        """Wires between finished blocks, for a floorplan that is worked out
+        beforehand. Call it from beforeRoute.
+
+        A trace is (net, layer, x, y, options, steps): where it starts, on
+        which layer, its cut options, and then ("x", x), ("y", y) or a layer to
+        change to. The distances are in um from `origin`, the corner of a block
+        in database units, so the wires move with the block.
+        """
+        import math
+        from cicpy.core.path import PITCH, pin
+        from cicpy.core.rect import Rect
+        from cicpy.core.sidecarcell import length
+        um, pitch = self.um, length(1 * PITCH, self)
+        #- a step takes an anchor and a number of pitches. The anchor is the
+        #- smallest port there is, as a supply can have many rectangles
+        size = lambda r: r.width() * r.height()
+        inst, net = min(
+            ((i, n) for i in self.iterInstances() for n in i.instancePorts),
+            key=lambda t: (size(t[0].instancePorts[t[1]].get()),
+                           t[0].instanceName, t[1]))
+        port = inst.instancePorts[net].get()
+        at = {"x": port.centerX(), "y": port.centerY()}
+
+        def to(axis, v):
+            d = (origin[axis == "y"] + v * um - at[axis]) / pitch
+            #- a hair past the grid point, since it is cut to a whole number
+            return pin(inst.instanceName, net, axis) \
+                + (d + math.copysign(1e-7, d)) * PITCH
+
+        layers = [f"M{k}" for k in range(1, 10)]
+        for net_, layer, x, y, options, steps in traces:
+            half = int(um) // 10
+            r = Rect(layer, round(origin[0] + x * um) - half,
+                     round(origin[1] + y * um) - half, 2 * half, 2 * half)
+            r.setNet(net_)
+            p = self.path(net_, layer, start=[r], stop=[r], options=options)
+            p.start()
+            for st in steps:
+                if isinstance(st, str):
+                    (p.up if layers.index(st) > layers.index(layer)
+                     else p.down)(st)
+                    layer = st
+                else:
+                    (p.movex if st[0] == "x" else p.movey)(to(*st))
+
     # -- the cell's own methods; what it HOLDS picks the recipe
 
     def place(self):

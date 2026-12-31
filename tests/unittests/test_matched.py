@@ -25,6 +25,10 @@ class Amp(SidecarCell):
         diode, out = r"xdio<\d>", "xo"
         below = ["xpd"]
 
+    class src(Mirror):
+        out, off = [r"xsrc<\d>", "xs1"], "xtie"
+        above = ["xsu"]
+
     rows = [[first, pair, mir]]
     supplies = [{"net": "VSS"}]
 
@@ -79,6 +83,11 @@ class Matched(unittest.TestCase):
                                      "xfill_mir_0"]),
                          ["xfill_mir_0", "xpd", "xdio<0>", "xdio<1>", "xo"])
         self.assertFalse(re.match(m["match"], "xfill_mirror_0"))
+
+    def test_a_mirror_without_a_diode(self):
+        self.assertEqual(rows_of(self.sub["src"], ["xsu", "xtie", "xs1",
+                                                   "xsrc<0>", "xsrc<1>"]),
+                         ["xsrc<0>", "xsrc<1>", "xs1", "xtie", "xsu"])
 
     def test_the_guard_ring_has_the_supplies(self):
         self.assertEqual([n for n, _ in self.sub["mir"]["blocked"]], ["VSS"])

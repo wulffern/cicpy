@@ -36,7 +36,8 @@ PAIRS = [(t, n, 7) for t in "NP" for n in range(1, 7)] + [
 #- (type, diodes, outputs, height)
 MIRRORS = [(t, d, o, 7) for t in "NP"
            for d, o in ((1, 1), (1, 4), (2, 2), (4, 1), (3, 4))] + [
-    ("N", 1, 2, 3), ("P", 1, 3, 5), ("N", 4, 5, 11), ("P", 2, 8, 11)]
+    ("N", 1, 2, 3), ("P", 1, 3, 5), ("N", 4, 5, 11), ("P", 2, 8, 11),
+    ("N", 0, 5, 7), ("P", 0, 6, 7)]
 
 
 class Cell:
@@ -100,10 +101,14 @@ def pair(kind, n, height):
 def mirror(kind, d, o, height):
     c = Cell(f"MIRROR_{kind}{d}_{o}_H{height}", kind,
              [("I", "inout"), ("O", "out")])
-    c.put("8C5F0", "x_dio", -1200, -400, d, "I", None, "I")
+    #- without a diode the gate comes from outside
+    if d:
+        c.put("8C5F0", "x_dio", -1200, -400, d, "I", None, "I")
+    else:
+        c.put("2C5F0", "x_off", -1200, -400, d="I")
     c.put("8C5F0", "x_out", -900, -400, o, "I", None, "O")
-    c.fill("xfill_part", -600, height - d - o)
-    return c.write("Mirror", f'''        diode, out = {named("x_dio", d)}, {named("x_out", o)}
+    c.fill("xfill_part", -600, height - max(d, 1) - o)
+    return c.write("Mirror", f'''        {f"diode, out = {named('x_dio', d)}," if d else 'off, out = "x_off",'} {named("x_out", o)}
 ''')
 
 

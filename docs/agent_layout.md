@@ -202,7 +202,8 @@ the metal that has no mirror image when it is done.
 `off` names a transistor on each side that is always off, gate and source on
 the supply and the drain on the gate of the pair. The gate then has a drain on
 the lowest metal, and is not charged up while the metals above are etched. In a
-`Mirror` the diode cells do that.
+`Mirror` the diode cells do that, and one without a diode, with its gate from an
+amplifier, takes an `off` too.
 
 `below` and `above` are what else stands in the columns, for a pair two and
 two. Fill transistors are named `xfill_pair_a_0` and `xfill_mir_0`, and go at

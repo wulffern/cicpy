@@ -230,6 +230,28 @@ class _Matched(Stack):
             self._declare(dict(net=net, layer="M1", steps=[("trunk", lane)],
                                pins=_all(re.escape(n) for n in names)))
 
+    def _tie(self, top, gate):
+        """The transistor that is always off, which stands on `top`: its drain
+        down to the gate of that, past its source, and its own gate up to its
+        other source."""
+        from cicpy.core.path import PITCH, pin
+        from cicpy.core.sidecarcell import length
+        off = self._matching(self.off)[0]
+        d, s, g = (self._pin(off, t).get().getCopy() for t in "DSG")
+        step = (d.centerY() - s.centerY()) / length(1 * PITCH, self.layout)
+        name = top.instanceName
+        self._declare(dict(
+            net=gate, layer="M1", start=(self.off, gate), stop=(name, gate),
+            steps=[("movex", pin(self.off, gate, "x2") - 0.25 * PITCH),
+                   ("movey", pin(self.off, gate, "y") - step * PITCH),
+                   ("movex", pin(name, gate, "x")),
+                   ("movey", pin(name, gate, "y")), ("end",)]))
+        p = self.layout.path(self._pin(off, "G").name, "M1", start=[g],
+                             stop=[g])
+        p.start()
+        p.movey(pin(self.off, gate, "y") + step * PITCH)
+        p.movex(pin(self.off, gate, "x"))
+
     def _declare(self, path):
         e = self.layout.spec["stacks"][0]
         e["paths"] = list(e.get("paths") or []) + [path]
@@ -246,9 +268,7 @@ class _Half(_Matched):
     units, off = "", None
 
     def beforeRoute(self, entry):
-        from cicpy.core.path import (PITCH, left_of_pins, pin, right_of_pins,
-                                     tab_lane)
-        from cicpy.core.sidecarcell import length
+        from cicpy.core.path import left_of_pins, right_of_pins, tab_lane
         units = self._matching(self.units)
         self._alike(units)
         gate, drain, source = (self._net(units, t) for t in "GDS")
@@ -259,23 +279,7 @@ class _Half(_Matched):
             log.warning(f"{self.layout.name}: the gate {gate} has no drain "
                         f"on M1, name a transistor in `off`")
             return
-        #- the one that is always off: its drain down to the gate below, past
-        #- its source, and its own gate up to its other source
-        top, off = units[-1], self._matching(self.off)[0]
-        d, s, g = (self._pin(off, t).get().getCopy() for t in "DSG")
-        step = (d.centerY() - s.centerY()) / length(1 * PITCH, self.layout)
-        name = top.instanceName
-        self._declare(dict(
-            net=gate, layer="M1", start=(self.off, gate), stop=(name, gate),
-            steps=[("movex", pin(self.off, gate, "x2") - 0.25 * PITCH),
-                   ("movey", pin(self.off, gate, "y") - step * PITCH),
-                   ("movex", pin(name, gate, "x")),
-                   ("movey", pin(name, gate, "y")), ("end",)]))
-        p = self.layout.path(self._pin(off, "G").name, "M1", start=[g],
-                             stop=[g])
-        p.start()
-        p.movey(pin(self.off, gate, "y") + step * PITCH)
-        p.movex(pin(self.off, gate, "x"))
+        self._tie(units[-1], gate)
 
     def afterPorts(self, entry):
         units = self._matching(self.units)
@@ -416,36 +420,41 @@ class Mirror(_Matched):
             diode, out = r"xn_mir<\\d>", "xn_out1"
             below = ["xn_off1"]
 
-    The diode cells tie the gate to a drain on M1. `below` and `above` are what
-    else stands in the column.
+    The diode cells tie the gate to a drain on M1. A mirror without a diode,
+    with the gate from an amplifier, has `off` instead: a transistor that is
+    always off, as in a DiffPair. `below` and `above` are what else stands in
+    the column.
     """
     type = "mirror"
-    diode, out = "", ()
+    diode, out, off = (), (), None
     below = above = ()
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
-        if cls.diode and "match" not in vars(cls):
-            cls.order = [_fills(cls.__name__), *_listed(cls.below), *_listed(cls.diode),
-                         *_listed(cls.out), *_listed(cls.above)]
+        if (cls.diode or cls.out) and "match" not in vars(cls):
+            cls.order = [_fills(cls.__name__), *_listed(cls.below),
+                         *_listed(cls.diode), *_listed(cls.out),
+                         *_listed(cls.off or ()), *_listed(cls.above)]
             cls.match = _all(cls.order)
 
     def routeInternal(self):
-        if self.diode:
+        if self.diode or self.out:
             return None
         return (f"name `diode` and `out`, or ship a beforeRoute hook on "
                 f"{type(self).__name__}")
 
+    def _transistors(self):
+        return self._matching([*_listed(self.diode), *_listed(self.out)])
+
     def beforeRoute(self, entry):
         from cicpy.core.path import left_of_pins, right_of_pins, tab_lane
         from cicpy.core.mazerouter import supply_nets
-        if not self.diode:
+        if not (self.diode or self.out):
             return
-        diodes = self._matching(self.diode)
-        devices = diodes + self._matching(self.out)
+        devices = self._transistors()
         self._alike(devices)
         gate, source = self._net(devices, "G"), self._net(devices, "S")
-        for i in diodes:
+        for i in self._matching(self.diode) if self.diode else ():
             if self._pin(i, "D").name != gate:
                 log.error(f"{type(self).__name__}: {i.instanceName} is not "
                           f"a diode")
@@ -455,10 +464,15 @@ class Mirror(_Matched):
         self._rail(gate, "G", tab_lane())
         if source not in supply_nets(self.layout):
             self._rail(source, "S", left_of_pins())
+        if self.off:
+            self._tie(devices[-1], gate)
+        elif not self.diode:
+            log.warning(f"{self.layout.name}: the gate {gate} has no drain "
+                        f"on M1, name a transistor in `off`")
 
     def afterPorts(self, entry):
-        if self.diode:
-            d = self._matching(self.diode)
+        if self.diode or self.out:
+            d = self._transistors()
             self._meet(self._net(d, "G"), d[0], "G")
 
 

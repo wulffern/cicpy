@@ -169,20 +169,297 @@ class Block(Stack):
     groups = ()
 
 
-class DiffPair(Stack):
+def _all(patterns):
+    return "^(" + "|".join(f"(?:{p})" for p in patterns) + ")$"
+
+
+def _fills(name):
+    "The fill transistors of a column, as the schematic names them."
+    return rf"xfill_{name}(?:_\d+|<\d+>)"
+
+
+def _listed(x):
+    return [x] if isinstance(x, str) else list(x)
+
+
+class _Matched(Stack):
+    """What a column of matched transistors has in common. The layout takes
+    the transistors as the schematic gives them: how many and how large is
+    not its business."""
+
+    def _matching(self, patterns):
+        "Instances whose name one of the patterns is, from the bottom up."
+        rx = re.compile(_all(_listed(patterns)))
+        return sorted((i for i in self.instances if rx.match(i.instanceName)),
+                      key=lambda i: i.y1)
+
+    @staticmethod
+    def _pin(inst, terminal):
+        for q in inst.children:
+            if q.isPort() and q.childName == terminal:
+                return q
+        raise ValueError(f"{inst.instanceName} has no terminal {terminal}")
+
+    def _net(self, devices, terminal):
+        nets = {self._pin(i, terminal).name for i in devices}
+        if len(nets) != 1:
+            raise ValueError(f"{type(self).__name__}: {terminal} of the "
+                             f"matched transistors is on {sorted(nets)}")
+        return nets.pop()
+
+    def _alike(self, devices):
+        cells = {i.cell[:-1] if i.cell.endswith("D") else i.cell
+                 for i in devices}
+        if len(cells) != 1:
+            log.error(f"{type(self).__name__}: not the same transistor: "
+                      f"{sorted(cells)}")
+        ys = [int(i.y1) for i in devices]
+        if any(b - a != devices[0].height() for a, b in zip(ys, ys[1:])):
+            log.error(f"{type(self).__name__}: something stands between the "
+                      f"matched transistors")
+
+    def _rail(self, net, terminal, lane):
+        """A wire up the column on the layer of the pins, over the transistors
+        that have `terminal` on the net. Declared like any path: it is drawn
+        with them, and the search leaves the net alone."""
+        names = [i.instanceName for i in self.instances
+                 if any(q.isPort() and q.childName == terminal
+                        and q.name == net for q in i.children)
+                 and i.instanceName != getattr(self, "off", None)]
+        if len(names) > 1:
+            self._declare(dict(net=net, layer="M1", steps=[("trunk", lane)],
+                               pins=_all(re.escape(n) for n in names)))
+
+    def _declare(self, path):
+        e = self.layout.spec["stacks"][0]
+        e["paths"] = list(e.get("paths") or []) + [path]
+
+    def _meet(self, net, inst, terminal):
+        self.layout.updatePort(net, self._pin(inst, terminal).get().getCopy(),
+                               routeLayer="M1")
+
+
+class _Half(_Matched):
+    "One side of a DiffPair, a column."
     type = "diffpair"
+    fill = True
+    units, off = "", None
+
+    def beforeRoute(self, entry):
+        from cicpy.core.path import (PITCH, left_of_pins, pin, right_of_pins,
+                                     tab_lane)
+        from cicpy.core.sidecarcell import length
+        units = self._matching(self.units)
+        self._alike(units)
+        gate, drain, source = (self._net(units, t) for t in "GDS")
+        self._rail(drain, "D", right_of_pins())
+        self._rail(gate, "G", tab_lane())
+        self._rail(source, "S", left_of_pins())
+        if not self.off:
+            log.warning(f"{self.layout.name}: the gate {gate} has no drain "
+                        f"on M1, name a transistor in `off`")
+            return
+        #- the one that is always off: its drain down to the gate below, past
+        #- its source, and its own gate up to its other source
+        top, off = units[-1], self._matching(self.off)[0]
+        d, s, g = (self._pin(off, t).get().getCopy() for t in "DSG")
+        step = (d.centerY() - s.centerY()) / length(1 * PITCH, self.layout)
+        name = top.instanceName
+        self._declare(dict(
+            net=gate, layer="M1", start=(self.off, gate), stop=(name, gate),
+            steps=[("movex", pin(self.off, gate, "x2") - 0.25 * PITCH),
+                   ("movey", pin(self.off, gate, "y") - step * PITCH),
+                   ("movex", pin(name, gate, "x")),
+                   ("movey", pin(name, gate, "y")), ("end",)]))
+        p = self.layout.path(self._pin(off, "G").name, "M1", start=[g],
+                             stop=[g])
+        p.start()
+        p.movey(pin(self.off, gate, "y") + step * PITCH)
+        p.movex(pin(self.off, gate, "x"))
+
+    def afterPorts(self, entry):
+        units = self._matching(self.units)
+        mid = units[(len(units) - 1) // 2]
+        for t, i in (("G", units[-1]), ("D", mid), ("S", mid)):
+            self._meet(self._net(units, t), i, t)
+
+
+class DiffPair(Stack):
+    """A differential pair: two columns beside each other, `b` the mirror image
+    of `a`, wires included.
+
+        class pair(DiffPair):
+            a, b = r"xp_in_a<\\d>", r"xp_in_b<\\d>"
+            off = "xp_tie1", "xp_tie2"
+            below = [("xp_in_c1", "xp_in_c2")]
+            above = [("xp_out1", "xp_out2")]
+
+    `off` is a transistor for each side that is always off. It gives the gate a
+    drain on M1. `below` and `above` are what else stands in the columns, two
+    and two. Fill transistors, `xfill_<name>_a_<n>`, go at the bottom.
+    `rows` takes the class, and the columns are `x<name>_a` and
+    `x<name>_b`. The drains, the gates and the common source are wired, what
+    the pair is for is up to the cell.
+
+    With `match` in place of `a` and `b` it is one column that the cell wires
+    itself.
+    """
+    type = "diffpair"
+    a = b = ""
+    off = ()
+    below = above = ()
+    halves = ()
 
     def routeInternal(self):
-        return (f"no {self.kind} router yet; ship a beforeRoute hook "
-                f"on {type(self).__name__} or retype it")
+        return (f"one column with a pair has no router; name `a` and `b`, or "
+                f"ship a beforeRoute hook on {type(self).__name__}")
+
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        if not cls.a:
+            return
+        halves = []
+        for k, side in enumerate("ab"):
+            units = getattr(cls, side)
+            off = cls.off[k] if cls.off else None
+            order = [_fills(f"{cls.__name__}_{side}")] \
+                + [p[k] for p in cls.below] + _listed(units) \
+                + ([off] if off else []) + [p[k] for p in cls.above]
+            halves.append(type(f"{cls.__name__}_{side}", (_Half,), dict(
+                __module__=cls.__module__, match=_all(order), order=order,
+                group=vars(cls).get("group", "main"), units=units, off=off)))
+        cls.halves = tuple(halves)
+
+    @classmethod
+    def _names(cls):
+        return ["x" + h.__name__ for h in cls.halves]
+
+    @classmethod
+    def turn(cls, layout):
+        "b turned over, where it stands."
+        b = layout.getInstanceFromInstanceName(cls._names()[1])
+        x, y = int(b.x1), int(b.y1)
+        b.setAngle("MY")
+        b.moveTo(x, y)
+        b.updateBoundingRect()
+
+    @classmethod
+    def across(cls, layout):
+        "The common source, straight across."
+        from cicpy.core.path import pin
+        a, b = (layout.getInstanceFromInstanceName(n) for n in cls._names())
+        half = layout.parent.getLayoutCell(a.cell)
+        rx = re.compile(_all(_listed(cls.a)))
+        unit = next(i for i in half.iterInstances() if rx.match(i.instanceName))
+        net = _Matched._pin(unit, "S").name
+        return dict(net=net, start=(a.instanceName, net),
+                    stop=(b.instanceName, net), options="2cuts,1vcuts",
+                    steps=[("up", "M3"), ("movex", pin(b.instanceName, net,
+                                                       "x")),
+                           ("down", "M1"), ("end",)])
+
+    @classmethod
+    def check(cls, layout):
+        """{layer: area without a mirror image} of the metal over the pair, the
+        wires of the cell included."""
+        a, b = (layout.getInstanceFromInstanceName(n) for n in cls._names())
+        half = layout.parent.getLayoutCell(a.cell)
+        kinds = []
+        for inst, names in ((a, cls.a), (b, cls.b)):
+            rx = re.compile(_all(_listed(names)))
+            kinds.append(sorted(
+                i.cell for i in layout.parent.getLayoutCell(
+                    inst.cell).iterInstances() if rx.match(i.instanceName)))
+        if kinds[0] != kinds[1]:
+            log.error(f"{layout.name}.{cls.__name__}: a is {kinds[0]}, and b "
+                      f"is {kinds[1]}")
+        y1, y2 = int(a.y1), int(a.y2)
+        #- b begins in the middle of the guard ring they share
+        twice, wide = 2 * int(b.x1), int(half.x2 - half.x1)
+        x1, x2 = twice // 2 - wide, twice // 2 + wide
+        out = {}
+        for r in layout.flatMetal():
+            q = (max(int(r.x1), x1), max(int(r.y1), y1),
+                 min(int(r.x2), x2), min(int(r.y2), y2))
+            if q[0] < q[2] and q[1] < q[3]:
+                out.setdefault(r.layer, []).append(q)
+        return {k: _unmirrored(v, twice) for k, v in sorted(out.items())}
 
 
-class Mirror(Stack):
+def _unmirrored(rects, twice):
+    "Area of `rects` that has no mirror image about x = twice / 2."
+    turned = [(twice - r[2], r[1], twice - r[0], r[3]) for r in rects]
+    ys = sorted({y for r in rects for y in (r[1], r[3])})
+
+    def spans(rs, y):
+        out = []
+        for lo, hi in sorted((r[0], r[2]) for r in rs if r[1] <= y < r[3]):
+            if out and lo <= out[-1][1]:
+                out[-1][1] = max(out[-1][1], hi)
+            else:
+                out.append([lo, hi])
+        return out
+
+    area = 0
+    for y, up in zip(ys, ys[1:]):
+        #- the ends of both, in order: between them one or the other is there
+        ends = sorted([x for s in spans(rects, y) for x in s]
+                      + [x for s in spans(turned, y) for x in s])
+        area += (up - y) * sum(b - a for a, b in zip(ends[::2], ends[1::2]))
+    return area
+
+
+class Mirror(_Matched):
+    """A current mirror in one column: the diodes, and the outputs above them.
+
+        class mir(Mirror):
+            diode, out = r"xn_mir<\\d>", "xn_out1"
+            below = ["xn_off1"]
+
+    The diode cells tie the gate to a drain on M1. `below` and `above` are what
+    else stands in the column.
+    """
     type = "mirror"
+    diode, out = "", ()
+    below = above = ()
+
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        if cls.diode and "match" not in vars(cls):
+            cls.order = [_fills(cls.__name__), *_listed(cls.below), *_listed(cls.diode),
+                         *_listed(cls.out), *_listed(cls.above)]
+            cls.match = _all(cls.order)
 
     def routeInternal(self):
-        return (f"no {self.kind} router yet; ship a beforeRoute hook "
-                f"on {type(self).__name__} or retype it")
+        if self.diode:
+            return None
+        return (f"name `diode` and `out`, or ship a beforeRoute hook on "
+                f"{type(self).__name__}")
+
+    def beforeRoute(self, entry):
+        from cicpy.core.path import left_of_pins, right_of_pins, tab_lane
+        from cicpy.core.mazerouter import supply_nets
+        if not self.diode:
+            return
+        diodes = self._matching(self.diode)
+        devices = diodes + self._matching(self.out)
+        self._alike(devices)
+        gate, source = self._net(devices, "G"), self._net(devices, "S")
+        for i in diodes:
+            if self._pin(i, "D").name != gate:
+                log.error(f"{type(self).__name__}: {i.instanceName} is not "
+                          f"a diode")
+        if gate in supply_nets(self.layout):
+            return
+        self._rail(gate, "D", right_of_pins())
+        self._rail(gate, "G", tab_lane())
+        if source not in supply_nets(self.layout):
+            self._rail(source, "S", left_of_pins())
+
+    def afterPorts(self, entry):
+        if self.diode:
+            d = self._matching(self.diode)
+            self._meet(self._net(d, "G"), d[0], "G")
 
 
 class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
@@ -260,11 +537,35 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
         """The device columns this cell places itself."""
         return self.spec.get("stacks", []) or []
 
+    @classmethod
+    def _pairs(cls):
+        return [v for base in _user_bases(cls) for v in vars(base).values()
+                if isinstance(v, type) and getattr(v, "halves", ())]
+
+    def pathEntries(self):
+        out = super().pathEntries()
+        if self.subcells:
+            out += [(p.across(self), None) for p in self._pairs()]
+        return out
+
+    def afterPorts(self, layout):
+        super().afterPorts(layout)
+        for p in self._pairs() if self.subcells else ():
+            um2 = self.um ** 2
+            bad = {k: v / um2 for k, v in p.check(self).items() if v}
+            log.log(logging.WARNING if bad else logging.INFO,
+                    f"{self.name}.{p.__name__}: "
+                    + ("the metal is a mirror image" if not bad else
+                       "metal without a mirror image, um2: " + ", ".join(
+                           f"{k} {v:.3f}" for k, v in bad.items())))
+
     # -- the cell's own methods; what it HOLDS picks the recipe
 
     def place(self):
         if self.subcells:
             HierPycell.placeHier(self)
+            for p in self._pairs():
+                p.turn(self)
         else:
             #- to share a row, two cells must have the same nets there
             self.parent.with_nets = self.overlapCells
@@ -333,6 +634,11 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
                  for v in vars(base).values()
                  if isinstance(v, type) and issubclass(v, Stack)]
         cells.sort(key=lambda c: c._sidecar_index)
+        #- a pair is two columns
+        cells = [h for c in cells for h in (
+            getattr(c, "halves", ()) or (c,))]
+        guarded = [(s["net"], "the guard ring carries it")
+                   for s in cls.supplies]
 
         spec = {}
         if cls._place:
@@ -341,6 +647,8 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
         for c in cells:
             entry = {"name": c.__name__, "type": c.type, "cls": c}
             entry.update(_attrs(c, _SUBCELL_KEYS))
+            if issubclass(c, _Matched):
+                entry.setdefault("blocked", guarded)
             if issubclass(c, Block):
                 from cicpy.core.hierarchy import group_match
                 entry["match"] = group_match(c.groups)
@@ -368,7 +676,9 @@ class SidecarCell(SidecarPycell, HierPycell, LayoutCell):
         if cls.dissolve:
             spec["dissolve"] = list(cls.dissolve)
         if cls.rows:
-            spec["rows"] = [[_name(n) for n in row] for row in cls.rows]
+            spec["rows"] = [
+                [_name(n) for r in row for n in (
+                    getattr(r, "halves", ()) or (r,))] for row in cls.rows]
         if cls.supplies:
             spec["supplies"] = cls.supplies
         if cls.routes is not None:

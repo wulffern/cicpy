@@ -167,10 +167,53 @@ There is no class-level `route` hook: `LayoutCell.route()` is a real
 method a hook would shadow; claim the subcell by returning True from
 `beforeRoute`. A list that takes some lines to make, `paths` mostly,
 can be a property of the subcell's class. A separate
-`<SUBCELLNAME>.py` of plain functions needs `--classic`. A
-`DiffPair`/`Mirror` declines the built-in series router through its
-`routeInternal()` — implementing that method on the class is where a
-real diffpair/mirror router will land.
+`<SUBCELLNAME>.py` of plain functions needs `--classic`.
+
+### Pairs and mirrors
+
+The sidecar says which transistors belong together, and `DiffPair` and
+`Mirror` do the rest. How many and how large they are is the schematic's
+business, and whether that is enough is for a simulation to say.
+
+```python
+from cicpy.sidecar import DiffPair, Mirror, SidecarCell
+
+class pair(DiffPair):
+    group = "pmos"
+    a, b = r"xp_in_a<\d>", r"xp_in_b<\d>"
+    off = "xp_tie1", "xp_tie2"
+    below = [("xp_in_c1", "xp_in_c2")]
+    above = [("xp_out1", "xp_out2")]
+
+class mir(Mirror):
+    group = "nmos"
+    diode, out = r"xn_mir<\d>", "xn_out1"
+    below = ["xn_off1"]
+
+rows = [[mir, pair]]
+```
+
+A `DiffPair` is two columns beside each other, `xpair_a` and `xpair_b` in the
+cell. `b` is turned over, so that each side is the mirror image of the other,
+what stands beside it included. The gates, the drains and the common source
+are wired. The rest of the wires over the pair are up to the cell, which logs
+the metal that has no mirror image when it is done.
+
+`off` names a transistor on each side that is always off, gate and source on
+the supply and the drain on the gate of the pair. The gate then has a drain on
+the lowest metal, and is not charged up while the metals above are etched. In a
+`Mirror` the diode cells do that.
+
+`below` and `above` are what else stands in the columns, for a pair two and
+two. Fill transistors are named `xfill_pair_a_0` and `xfill_mir_0`, and go at
+the bottom.
+
+A pair or a mirror that does not fit in the height of the column is not split
+over several. A `DiffPair` with `match` in place of `a` and `b` is one column
+that the cell wires itself.
+
+`tests/matched` runs pairs and mirrors of many sizes through DRC and LVS.
+`tests/lean` has the proofs about the placement and the height of a column.
 
 ### Paths: the router's conclusions live in the sidecar
 

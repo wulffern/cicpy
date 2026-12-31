@@ -107,6 +107,7 @@ _counter = itertools.count()
 #- net is not for the maze router to draw -- and it keeps working the
 #- same way, without a key, because there is nothing in it to go stale.
 _SUBCELL_KEYS = ("match", "cell", "group", "channel", "order", "fill", "xspace",
+                 "ongrid",
                  "wires", "wires_key",
                  "paths", "mazes", "paths_only", "blocked")
 def _user_bases(cls):

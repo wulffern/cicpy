@@ -2890,6 +2890,79 @@ class LayoutCell(Cell):
             for r in strap_over(self, bar, layers):
                 r.net = net
 
+    def _tapRow(self, side:str, ring:int):
+        """The horizontal part of the guard rings at one edge of a row of
+        columns, "top" or "bottom", as (x1, y1, x2, y2) of its metal. `ring`
+        is the width of an upright side."""
+        pin = self._pinLayer()
+        #- the taps go across a column, so they are the long bars there. From
+        #- the edge and inwards, as far as they touch
+        bars = [m for m in self.flatMetal()
+                if m.layer == pin and m.width() > 4 * ring
+                and m.width() > 4 * m.height()]
+        bars.sort(key=lambda m: m.y1 if side == "bottom" else -m.y2)
+        lo, hi, x1, x2 = bars[0].y1, bars[0].y2, bars[0].x1, bars[0].x2
+        for m in bars[1:]:
+            if m.y1 > hi or m.y2 < lo:
+                break
+            lo, hi = min(lo, m.y1), max(hi, m.y2)
+            x1, x2 = min(x1, m.x1), max(x2, m.x2)
+        return int(x1), int(lo), int(x2), int(hi)
+
+    def addGuardBar(self, net:str, side:str, columns, layer="M3", over="M2", bare=(), width=None):
+        """A supply without a rail outside the cells: a bar on `layer` that
+        lies on the guard rings at the "top" or the "bottom" of a row, and
+        meets metal on the upright sides of the rings of its own net.
+
+        `columns` is [(x, y1, y2)], the middle and the ends of each upright
+        side on `net` that shall reach the bar. It gets `over` on top of it,
+        stitched full length, and a via up to the bar. All of it has the
+        outline of the guard: the bar covers the taps from the first ring to
+        the last one, and nothing goes past them.
+
+        `bare` lists the x of the sides where something in a cell below comes
+        down under the bar: there is no stitch and no via there, only the
+        metal, since contacts of two cells may not half overlap. It should
+        come down on the middle of the taps, see _tapRow. `width` is that of
+        an upright side, for a cell made of finished cells, where the devices
+        are too far down to tell.
+
+        The bar has the port of the net."""
+        from .cut import Cut
+        from .routering import strap_over
+        pin = self._pinLayer()
+        rings = [r for rs in self._guardRings().values() for r in rs]
+        w = int(width) if width else max(int(r.width()) for r in rings)
+        below, above = self._tapRow("bottom", w), self._tapRow("top", w)
+        low, high = below[1], above[3]
+        _, y1, _, y2 = below if side == "bottom" else above
+        #- both bars of a row have the same ends, also over logic, which has
+        #- guard rings but no taps
+        x1 = min([below[0], above[0]] + [int(r.x1) for r in rings])
+        x2 = max([below[2], above[2]] + [int(r.x2) for r in rings])
+        bar = Rect(layer, x1, y1, x2 - x1, y2 - y1)
+        bar.net = net
+        self.add(bar)
+        self.updatePort(net, bar.getCopy(), routeLayer=layer)
+        rules = Rules.getInstance()
+        gap = 2 * int(rules.get(over, "width") + rules.get(over, "space"))
+        y = (y1 + y2) // 2
+        for x, a, b in columns:
+            x = int(x)
+            a, b = max(min(int(a), y1), low), min(max(int(b), y2), high)
+            ring = Rect(pin, x - w // 2, a, w, b - a)
+            for r in (ring, Rect(over, ring.x1, a, w, b - a)):
+                r.net = net
+                self.add(r)
+            at_bare = x in bare
+            for r in strap_over(self, ring, [over],
+                                [(y - gap, y + gap)] if at_bare else []):
+                r.net = net
+            if not at_bare:
+                via = Cut.getInstance(over, layer, 2, 2)
+                via.moveTo(x - via.width() // 2, y - via.height() // 2)
+                self.add(via)
+
     def _fittedCut(self, rect, toLayer):
         """Largest cut between ``rect``'s layer and ``toLayer`` that fits
         inside ``rect``. A via wider than the pin it lands on reaches over

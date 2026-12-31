@@ -273,7 +273,11 @@ class SidecarPycell:
         for st in stacks.values():
             st.addTaps(short=bool(gy))
         if gx or gy:
+            free = {e["name"] for e in self.spec.get("stacks", []) or []
+                    if not e.get("ongrid", True)}
             for name, st in stacks.items():
+                if name in free:
+                    continue
                 col = list(st.instances) + list(st.tap_instances)
                 check_on_grid(
                     log, f"column {name}",
@@ -1144,6 +1148,11 @@ class HierPycell:
         xspace = {"x" + e["name"]: e.get("xspace", 0)
                   for e in spec.get("subcells", [])}
 
+        #- `ongrid = False` on a subcell that stands inside another one's
+        #- place, tap cells below capacitors: it takes no part in the tiling
+        free = {"x" + e["name"] for e in spec.get("subcells", [])
+                if not e.get("ongrid", True)}
+
         insts = {}
         for cktInst in self.ckt.orderInstancesByGroup():
             insts[cktInst.name] = cktInst
@@ -1176,9 +1185,10 @@ class HierPycell:
                 else:
                     x += snap_up(length(gap, self), gx)
                 slots[nm] = (x, y)
-                check_on_grid(self.log, f"subcell {cktInst.subcktName}",
-                              int(sub.x2 - sub.x1), int(sub.y2 - sub.y1),
-                              grid, self.um)
+                if nm not in free:
+                    check_on_grid(self.log, f"subcell {cktInst.subcktName}",
+                                  int(sub.x2 - sub.x1), int(sub.y2 - sub.y1),
+                                  grid, self.um)
                 x += int(sub.x2 - sub.x1)
                 before = sub
                 tallest = max(tallest, int(sub.y2 - sub.y1))

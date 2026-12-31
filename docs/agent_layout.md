@@ -422,7 +422,9 @@ With the key set, and only then:
 - a column or a subcell whose box is not a whole number of units is
   an **ERROR**, `grid: subcell X is W x H um, off the 8 x 8 um grid`.
   Nothing else reports it -- DRC and LVS are both happy with a ragged
-  cell -- so read the build log for `grid:`.
+  cell -- so read the build log for `grid:`. `ongrid = False` on a stack says
+  that it is meant to be so: tap cells of rey_tr below a capacitor column,
+  which the design moves there in `afterPlace`.
 
 Without the key none of this runs, and a cell regenerates exactly as
 before (checked: REY_LDO, every `.mag` identical apart from the
@@ -885,6 +887,10 @@ ring and the rail, so a large array loses tens of millivolts there.
   from the parent may not half overlap, so the parent should meet the metal
 - `addGuardStraps(net)` in `afterRoute` lays metal over the upright sides of
   the guard rings, up to the rail
+- `addGuardBar(net, "top" or "bottom", columns)` in `afterRoute` needs no rail
+  at all: a bar on M3 that lies on the guard rings along the tap cells, with the
+  same outline, and meets M2 on the upright sides of the rings of its net. A row of nmos and pmos columns takes VDD along
+  the upper taps and VSS along the lower, and stays on the grid
 - `addColumnRails(bottom, top, straps=["M2"])` does both for logic. Two blocks
   that share a guard ring cannot both have the stitch on it: give one of them
   `shared="left"` or `"right"`
